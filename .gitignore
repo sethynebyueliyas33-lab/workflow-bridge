@@ -1,0 +1,40 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 本地运行数据（任务/队列/事件落盘，绝不进仓库）
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# 密钥与凭证（绝不提交）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+credentials*
+*secret*
+*token*
+cookies*.json
+
+# 订阅链接 / 节点配置（绝不提交）
+*subscription*
+*subscribe*
+clash*.yaml
+clash*.yml
+*.qr.png
+
+# 个人信息文件
+profile*.jpg
+profile*.png
+
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/
