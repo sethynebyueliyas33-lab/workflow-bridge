@@ -1,0 +1,24 @@
+{
+  "bin": {
+    "workflow-bridge": "src/cli.ts"
+  },
+  "description": "工作流对接桥：任务投递/状态/结果回填、微信守护事件、帖子预排队列（TypeScript CLI + HTTP API，零运行时依赖）",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=22.6"
+  },
+  "license": "MIT",
+  "name": "workflow-bridge",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "cli": "node src/cli.ts",
+    "serve": "node src/cli.ts serve",
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
