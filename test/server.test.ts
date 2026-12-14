@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { test } from "node:test";
+import { WorkflowBridge } from "../src/bridge.ts";
+import { createBridgeServer } from "../src/server.ts";
+
+async function withServer(
+  token: string | undefined,
+  fn: (base: string) => Promise<void>,
+): Promise<void> {
+  const server = createBridgeServer(new WorkflowBridge(null), { token });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    server.close();
+  }
+}
+
+test("REST: health, task flow, guard event, post due, stats", async () => {
+  await withServer(undefined, async (base) => {
+    const health = await fetch(`${base}/health`);
+    assert.equal(health.status, 200);
+
+    const created = await fetch(`${base}/api/tasks`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "install-run", title: "装跑示例", source: "cron" }),
+    });
+    assert.equal(created.status, 201);
+    const task = (await created.json()) as { id: string };
+
+    const claimed = await fetch(`${base}/api/tasks/claim-next`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ worker: "agent-1" }),
+    });
+    assert.equal(((await claimed.json()) as { id: string }).id, task.id);
+
+    const result = await fetch(`${base}/api/tasks/${task.id}/result`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ok: true, summary: "跑通", artifacts: { screenshot: "a.png" } }),
+    });
+    assert.equal(((await result.json()) as { status: string }).status, "done");
+
+    const guard = await fetch(`${base}/api/guard/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "wechat.online" }),
+    });
+    const event = (await guard.json()) as { id: string };
+    const ack = await fetch(`${base}/api/guard/events/${event.id}/ack`, { method: "POST" });
+    assert.ok(((await ack.json()) as { ackedAt: string }).ackedAt);
+
+    await fetch(`${base}/api/posts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        platform: "x",
+        text: "预排帖",
+        scheduledAt: new Date(Date.now() - 1000).toISOString(),
+      }),
+    });
+    const due = (await (await fetch(`${base}/api/posts/due`)).json()) as unknown[];
+    assert.equal(due.length, 1);
+
+    const stats = (await (await fetch(`${base}/api/stats`)).json()) as {
+      tasks: { done: number };
+    };
+    assert.equal(stats.tasks.done, 1);
+
+    const missing = await fetch(`${base}/api/tasks/nope`);
+    assert.equal(missing.status, 404);
+  });
+});
+
+test("REST: bearer token enforced when configured, health stays open", async () => {
+  await withServer("test-token", async (base) => {
+    assert.equal((await fetch(`${base}/health`)).status, 200);
+    assert.equal((await fetch(`${base}/api/stats`)).status, 401);
+    const ok = await fetch(`${base}/api/stats`, {
+      headers: { authorization: "Bearer test-token" },
+    });
+    assert.equal(ok.status, 200);
+  });
+});
