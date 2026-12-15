@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { BridgeError, type WorkflowBridge } from "./bridge.ts";
 import type { PostStatus, TaskStatus } from "./types.ts";
@@ -14,13 +15,28 @@ export interface ServerOptions {
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {
+  if (status === 204) {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body, null, 2) + "\n");
 }
 
+/** 请求体上限 1MiB：任务/事件都是小 JSON，超限直接 413，防内存被大 body 打爆。 */
+const MAX_BODY_BYTES = 1024 * 1024;
+
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let total = 0;
+  for await (const chunk of req) {
+    total += (chunk as Buffer).length;
+    if (total > MAX_BODY_BYTES) {
+      throw new BridgeError("request body too large (limit 1MiB)", 413);
+    }
+    chunks.push(chunk as Buffer);
+  }
   const text = Buffer.concat(chunks).toString("utf8").trim();
   if (!text) return {};
   const parsed: unknown = JSON.parse(text);
@@ -28,6 +44,13 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
     throw new BridgeError("request body must be a JSON object");
   }
   return parsed as Record<string, unknown>;
+}
+
+/** Bearer token 恒时比较，防时序侧信道逐字猜 token。 */
+function authorized(header: string | undefined, token: string): boolean {
+  const expected = Buffer.from(`Bearer ${token}`);
+  const actual = Buffer.from(header ?? "");
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 /** REST API。路由表见 docs/api.md。 */
@@ -41,12 +64,12 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
         const method = req.method ?? "GET";
 
         if (path === "/health") return send(res, 200, { ok: true, service: "workflow-bridge" });
+        if (token && !authorized(req.headers.authorization, token)) {
+          return send(res, 401, { error: "unauthorized" });
+        }
         if (path === "/" && method === "GET") {
           res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
           return res.end(dashboardHtml(bridge));
-        }
-        if (token && req.headers.authorization !== `Bearer ${token}`) {
-          return send(res, 401, { error: "unauthorized" });
         }
 
         const seg = path.split("/").filter(Boolean); // e.g. ["api","tasks",":id","result"]
@@ -146,6 +169,9 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
 export function listen(bridge: WorkflowBridge, options: ServerOptions = {}): Promise<Server> {
   const host = options.host ?? process.env["BRIDGE_HOST"] ?? "127.0.0.1";
   const port = options.port ?? Number(process.env["BRIDGE_PORT"] ?? 8787);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new BridgeError(`invalid port: ${port}`);
+  }
   const server = createBridgeServer(bridge, options);
   return new Promise((resolve) => {
     server.listen(port, host, () => {

@@ -28,7 +28,7 @@ export const ONBOARDING = [
 export const FAQ = [
   { q: "需要装什么？", a: "只要 Node ≥ 22.6。运行时零依赖，install.sh 会检查版本、建数据目录、跑自测。" },
   { q: "数据存在哪？会不会上传？", a: "默认 ./data/bridge.json，只存本机，已被 .gitignore 忽略，不进仓库。" },
-  { q: "端口 8787 被占了怎么办？", a: "workflow-bridge serve --port 8788，换一个端口即可。" },
+  { q: "端口 8787 被占了怎么办？", a: "workflow-bridge serve --port 8790，换一个端口即可（8788 是 Freebie Radar 的，别占）。" },
   { q: "怎么接自己的微信守护/定时任务？", a: "守护脚本一行调 CLI：workflow-bridge guard emit --name wechat.offline；或 POST /api/guard/events。见 docs/workflow.md。" },
   { q: "密钥会不会被记进数据文件？", a: "不会。payload/detail 里名字带 key/token/secret/password/cookie 等字段入库前自动打成 [redacted]。" },
   { q: "能对外网开放吗？", a: "默认只听 127.0.0.1。要对外先设环境变量 BRIDGE_TOKEN 再改 --host。" },

@@ -34,6 +34,7 @@ export async function chatReply(cfg: AssistantConfig, messages: { role: string; 
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cfg.apiKey}` },
     body: JSON.stringify({ model: cfg.model, messages }),
+    signal: AbortSignal.timeout(60_000),
   });
   if (!res.ok) throw new Error(`模型接口 ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
@@ -44,7 +45,7 @@ export async function chatReply(cfg: AssistantConfig, messages: { role: string; 
 
 export async function searchWeb(cfg: AssistantConfig, query: string, fetchFn: FetchFn = fetch): Promise<unknown> {
   if (!cfg.searchUrl) throw new Error("没配 SEARCH_API_URL：在 .env 里填你的搜索接口（GET ?q= 返回 JSON）");
-  const res = await fetchFn(`${cfg.searchUrl}${cfg.searchUrl.includes("?") ? "&" : "?"}q=${encodeURIComponent(query)}`);
+  const res = await fetchFn(`${cfg.searchUrl}${cfg.searchUrl.includes("?") ? "&" : "?"}q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`搜索接口 ${res.status}`);
   return res.json();
 }
@@ -55,6 +56,7 @@ export async function generateImage(cfg: AssistantConfig, prompt: string, fetchF
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${cfg.imageKey}` },
     body: JSON.stringify({ prompt, n: 1 }),
+    signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) throw new Error(`生图接口 ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const data = (await res.json()) as { data?: { url?: string; b64_json?: string }[] };
@@ -97,6 +99,7 @@ export async function sendViaGateway(cfg: AssistantConfig, to: string, text: str
   const res = await fetchFn(cfg.gatewayUrl, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ to, text }),
+    signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`微信网关 ${res.status}`);
 }

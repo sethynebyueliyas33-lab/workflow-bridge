@@ -86,3 +86,23 @@ test("REST: bearer token enforced when configured, health stays open", async () 
     assert.equal(ok.status, 200);
   });
 });
+
+test("REST: dashboard requires auth when token set, health stays open", async () => {
+  await withServer("t", async (base) => {
+    assert.equal((await fetch(`${base}/`)).status, 401);
+    const ok = await fetch(`${base}/`, { headers: { authorization: "Bearer t" } });
+    assert.equal(ok.status, 200);
+    assert.equal((await fetch(`${base}/health`)).status, 200);
+  });
+});
+
+test("REST: POST body over 1MiB rejected with 413", async () => {
+  await withServer(undefined, async (base) => {
+    const res = await fetch(`${base}/api/tasks`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "demo", title: "x".repeat(Math.ceil(1.1 * 1024 * 1024)) }),
+    });
+    assert.equal(res.status, 413);
+  });
+});

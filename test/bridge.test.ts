@@ -95,3 +95,16 @@ test("state persists to JSON file and reloads", () => {
   const second = new WorkflowBridge(file);
   assert.equal(second.getTask(task.id).title, "persist me");
 });
+
+test("claimTask with empty worker throws and leaves task queued", () => {
+  const bridge = new WorkflowBridge(null);
+  const task = bridge.enqueueTask({ kind: "demo", title: "t" });
+  assert.throws(() => bridge.claimTask(task.id, ""), BridgeError);
+  const current = bridge.getTask(task.id);
+  assert.equal(current.status, "queued");
+  assert.equal(current.claimedBy, null);
+  assert.throws(
+    () => bridge.enqueueTask({ kind: "demo", title: "t", priority: Number.NaN }),
+    BridgeError,
+  );
+});

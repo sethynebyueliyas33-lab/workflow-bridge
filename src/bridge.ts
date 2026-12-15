@@ -47,6 +47,9 @@ export class WorkflowBridge {
   // ---- 任务投递 / 状态 / 结果回填 ----
 
   enqueueTask(input: TaskInput): Task {
+    if (input.priority !== undefined && !Number.isFinite(input.priority)) {
+      throw new BridgeError(`field "priority" must be a finite number`);
+    }
     const task: Task = {
       id: randomUUID(),
       kind: requireString(input.kind, "kind"),
@@ -91,13 +94,14 @@ export class WorkflowBridge {
   }
 
   claimTask(id: string, worker: string): Task {
+    const claimedBy = requireString(worker, "worker");
     const task = this.getTask(id);
     if (task.status !== "queued") {
       throw new BridgeError(`task ${id} is ${task.status}, not queued`, 409);
     }
     task.status = "running";
     task.claimedAt = now();
-    task.claimedBy = requireString(worker, "worker");
+    task.claimedBy = claimedBy;
     this.#store.save();
     return task;
   }
