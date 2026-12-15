@@ -6,6 +6,7 @@ import { CAPABILITIES, EXAMPLES, FAQ, ONBOARDING } from "./features.ts";
 import { existsSync } from "node:fs";
 import { chatReply, configFromEnv, generateImage, organizeFiles, searchWeb, sendViaGateway } from "./assistant.ts";
 import type { GuardEventLevel, PostStatus, TaskStatus } from "./types.ts";
+import { redactString } from "./redact.ts";
 
 const HELP = `workflow-bridge — 工作流对接桥
 
@@ -20,6 +21,8 @@ const HELP = `workflow-bridge — 工作流对接桥
   workflow-bridge task claim <id> --worker <name>
   workflow-bridge task result <id> --ok|--fail --summary <text> [--artifacts '<json>']
   workflow-bridge task cancel <id>
+  workflow-bridge task reclaim-stale --max-age-minutes N
+  workflow-bridge maintenance prune [--retention-days N]
   workflow-bridge guard emit --name <event> [--level info|warn|error] [--detail '<json>']
   workflow-bridge guard list [--unacked] [--name <event>]
   workflow-bridge guard ack <id>
@@ -91,6 +94,12 @@ async function main(argv: string[]): Promise<number> {
     return 0; // server keeps the process alive
   }
   if (group === "stats") return print(bridge.stats()), 0;
+  if (group === "maintenance" && action === "prune") {
+    const days = flag(flags, "retention-days");
+    return print(bridge.pruneExpired({
+      retentionMs: days === undefined ? undefined : Number(days) * 24 * 60 * 60 * 1000,
+    })), 0;
+  }
   if (group === "capabilities") return print(CAPABILITIES), 0;
   if (group === "examples") return print(EXAMPLES), 0;
   if (group === "faq") return print(FAQ), 0;
@@ -140,6 +149,9 @@ async function main(argv: string[]): Promise<number> {
         artifacts: jsonFlag(flags, "artifacts"),
       }));
     } else if (action === "cancel" && id) print(bridge.cancelTask(id));
+    else if (action === "reclaim-stale") {
+      print({ reclaimed: bridge.reclaimStaleRunning(Number(flag(flags, "max-age-minutes")) * 60_000) });
+    }
     else throw new Error(`unknown task command: ${positional.join(" ")}\n\n${HELP}`);
     return 0;
   }
@@ -185,7 +197,7 @@ async function main(argv: string[]): Promise<number> {
 main(process.argv.slice(2)).then(
   (code) => { if (code !== 0) process.exitCode = code; },
   (err: unknown) => {
-    console.error(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+    console.error(JSON.stringify({ error: redactString(err instanceof Error ? err.message : String(err)) }));
     process.exitCode = 1;
   },
 );

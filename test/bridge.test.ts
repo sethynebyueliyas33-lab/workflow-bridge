@@ -108,3 +108,50 @@ test("claimTask with empty worker throws and leaves task queued", () => {
     BridgeError,
   );
 });
+
+test("redactString masks credential shapes in free text, keeps normal text", async () => {
+  const { redactString } = await import("../src/redact.ts");
+  assert.equal(redactString("Authorization: Bearer abcdefgh12345678"), "Authorization: Bearer [redacted]");
+  assert.equal(redactString("key is sk-abcdefgh12345678"), "key is [redacted]");
+  assert.equal(redactString("api_key=supersecretvalue&x=1"), "api_key=[redacted]&x=1");
+  assert.equal(redactString("https://example.com/cb?token=abc123&next=/home"), "https://example.com/cb?token=[redacted]&next=/home");
+  assert.equal(redactString("普通标题 token 讨论"), "普通标题 token 讨论");
+  const bridge = new WorkflowBridge(null);
+  const task = bridge.enqueueTask({ kind: "demo", title: "用 Bearer abcdefgh12345678 调接口" });
+  assert.equal(task.title, "用 Bearer [redacted] 调接口");
+});
+
+test("pruneExpired removes old terminal data, keeps active work", () => {
+  const bridge = new WorkflowBridge(null);
+  const done = bridge.enqueueTask({ kind: "demo", title: "done" });
+  bridge.claimTask(done.id, "w");
+  bridge.reportResult(done.id, { ok: true, summary: "ok" });
+  const queued = bridge.enqueueTask({ kind: "demo", title: "queued" });
+  const acked = bridge.emitGuardEvent({ name: "wechat.online" });
+  bridge.ackGuardEvent(acked.id);
+  bridge.emitGuardEvent({ name: "wechat.offline" });
+  const posted = bridge.schedulePost({ platform: "x", text: "old", scheduledAt: new Date().toISOString() });
+  bridge.markPosted(posted.id, "https://example.com/1");
+  bridge.schedulePost({ platform: "x", text: "future", scheduledAt: new Date(Date.now() + 3_600_000).toISOString() });
+
+  const later = new Date(Date.now() + 31 * 24 * 60 * 60 * 1000);
+  assert.deepEqual(bridge.pruneExpired({ at: later }), { tasks: 1, guardEvents: 1, posts: 1 });
+  assert.equal(bridge.getTask(queued.id).status, "queued");
+  assert.equal(bridge.listGuardEvents({ unackedOnly: true }).length, 1);
+  assert.equal(bridge.listPosts({ status: "scheduled" }).length, 1);
+  assert.throws(() => bridge.pruneExpired({ retentionMs: -1 }), BridgeError);
+});
+
+test("reclaimStaleRunning returns stuck tasks to queued", () => {
+  const bridge = new WorkflowBridge(null);
+  const task = bridge.enqueueTask({ kind: "demo", title: "stuck" });
+  bridge.claimTask(task.id, "dead-worker");
+  assert.equal(bridge.reclaimStaleRunning(60_000), 0);
+  const later = new Date(Date.now() + 61_000);
+  assert.equal(bridge.reclaimStaleRunning(60_000, later), 1);
+  const current = bridge.getTask(task.id);
+  assert.equal(current.status, "queued");
+  assert.equal(current.claimedBy, null);
+  assert.equal(bridge.claimNext("worker-2")?.id, task.id);
+  assert.throws(() => bridge.reclaimStaleRunning(0), BridgeError);
+});

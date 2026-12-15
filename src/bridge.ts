@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { redactRecord } from "./redact.ts";
+import { redactRecord, redactString } from "./redact.ts";
 import { JsonStore } from "./store.ts";
 import type {
   BridgeStats,
@@ -31,6 +31,12 @@ function requireString(value: unknown, field: string): string {
 
 const now = (): string => new Date().toISOString();
 
+export interface PruneResult {
+  tasks: number;
+  guardEvents: number;
+  posts: number;
+}
+
 /**
  * 工作流对接桥核心：三条线共用一个状态存储。
  * 1. 任务队列：投递 → claim → 结果回填
@@ -53,10 +59,10 @@ export class WorkflowBridge {
     const task: Task = {
       id: randomUUID(),
       kind: requireString(input.kind, "kind"),
-      title: requireString(input.title, "title"),
+      title: redactString(requireString(input.title, "title")),
       payload: redactRecord(input.payload),
       priority: input.priority ?? 0,
-      source: input.source ?? "manual",
+      source: redactString(input.source ?? "manual"),
       status: "queued",
       createdAt: now(),
       claimedAt: null,
@@ -114,7 +120,7 @@ export class WorkflowBridge {
     }
     task.result = {
       ok: result.ok,
-      summary: requireString(result.summary, "summary"),
+      summary: redactString(requireString(result.summary, "summary")),
       artifacts: redactRecord(result.artifacts),
     };
     task.status = result.ok ? "done" : "failed";
@@ -233,6 +239,72 @@ export class WorkflowBridge {
     const post = this.#store.state.posts.find((p) => p.id === id);
     if (!post) throw new BridgeError(`post not found: ${id}`, 404);
     return post;
+  }
+
+  // ---- 过期清理 / 卡死回收 ----
+
+  /**
+   * 回收卡死的 running 任务：claimedAt 超过 maxAgeMs 还没回填结果的退回 queued，
+   * worker 进程死了任务不至于永远卡住。返回回收数量。
+   */
+  reclaimStaleRunning(maxAgeMs: number, at: Date = new Date()): number {
+    if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
+      throw new BridgeError(`field "maxAgeMs" must be a positive finite number`);
+    }
+    const cutoff = at.getTime() - maxAgeMs;
+    let reclaimed = 0;
+    for (const task of this.#store.state.tasks) {
+      if (task.status !== "running" || task.claimedAt === null) continue;
+      if (Date.parse(task.claimedAt) > cutoff) continue;
+      task.status = "queued";
+      task.claimedAt = null;
+      task.claimedBy = null;
+      reclaimed += 1;
+    }
+    if (reclaimed > 0) this.#store.save();
+    return reclaimed;
+  }
+
+  /**
+   * 清理过保留期的终态数据，防 JSON 状态无限涨：
+   * done/failed/cancelled 任务（按 finishedAt）、已 ack 守护事件（按 ackedAt）、
+   * posted/cancelled/failed 帖子（按 postedAt，缺失按 createdAt）。
+   * queued/running 任务、未 ack 事件、scheduled 帖子永不删。默认保留 30 天。
+   */
+  pruneExpired(options: { retentionMs?: number; at?: Date } = {}): PruneResult {
+    const retentionMs = options.retentionMs ?? 30 * 24 * 60 * 60 * 1000;
+    if (!Number.isFinite(retentionMs) || retentionMs < 0) {
+      throw new BridgeError(`field "retentionMs" must be a non-negative finite number`);
+    }
+    const cutoff = (options.at ?? new Date()).getTime() - retentionMs;
+    const state = this.#store.state;
+    const before = {
+      tasks: state.tasks.length,
+      guardEvents: state.guardEvents.length,
+      posts: state.posts.length,
+    };
+    state.tasks = state.tasks.filter(
+      (t) =>
+        t.status === "queued" ||
+        t.status === "running" ||
+        t.finishedAt === null ||
+        Date.parse(t.finishedAt) > cutoff,
+    );
+    state.guardEvents = state.guardEvents.filter(
+      (e) => e.ackedAt === null || Date.parse(e.ackedAt) > cutoff,
+    );
+    state.posts = state.posts.filter(
+      (p) =>
+        p.status === "scheduled" ||
+        Date.parse(p.postedAt ?? p.createdAt) > cutoff,
+    );
+    const result: PruneResult = {
+      tasks: before.tasks - state.tasks.length,
+      guardEvents: before.guardEvents - state.guardEvents.length,
+      posts: before.posts - state.posts.length,
+    };
+    if (result.tasks + result.guardEvents + result.posts > 0) this.#store.save();
+    return result;
   }
 
   stats(): BridgeStats {

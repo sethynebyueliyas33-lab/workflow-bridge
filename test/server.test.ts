@@ -106,3 +106,49 @@ test("REST: POST body over 1MiB rejected with 413", async () => {
     assert.equal(res.status, 413);
   });
 });
+
+test("REST: rate limit returns 429 with retry-after, health exempt", async () => {
+  const server = createBridgeServer(new WorkflowBridge(null), { token: undefined, rateLimitMax: 2 });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    assert.equal((await fetch(`${base}/api/stats`)).status, 200);
+    assert.equal((await fetch(`${base}/api/stats`)).status, 200);
+    const limited = await fetch(`${base}/api/stats`);
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get("retry-after")) >= 1);
+    assert.equal((await fetch(`${base}/health`)).status, 200);
+  } finally {
+    server.close();
+  }
+});
+
+test("REST: maintenance prune and reclaim-stale endpoints", async () => {
+  await withServer(undefined, async (base) => {
+    const created = await fetch(`${base}/api/tasks`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "demo", title: "t" }),
+    });
+    const task = (await created.json()) as { id: string };
+    await fetch(`${base}/api/tasks/${task.id}/claim`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ worker: "w" }),
+    });
+    const reclaim = await fetch(`${base}/api/tasks/reclaim-stale`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ maxAgeMs: 1 }),
+    });
+    assert.equal(reclaim.status, 200);
+    const prune = await fetch(`${base}/api/maintenance/prune`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ retentionMs: 0 }),
+    });
+    assert.equal(prune.status, 200);
+    assert.deepEqual(await prune.json(), { tasks: 0, guardEvents: 0, posts: 0 });
+  });
+});
