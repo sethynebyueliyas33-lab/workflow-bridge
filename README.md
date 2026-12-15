@@ -41,7 +41,7 @@ Windows 用 `powershell -ExecutionPolicy Bypass -File install.ps1`。
 
 ```bash
 
-# 跑测试（9 个用例：任务全生命周期 / 守护事件 / 预排队列 / REST / CLI 端到端）
+# 跑测试（25 个用例：任务全生命周期 / 守护事件 / 预排队列 / REST / CLI 端到端 / 限流 / 脱敏 / 清理回收）
 npm test
 
 # 投递一个任务
@@ -78,7 +78,13 @@ curl -X POST localhost:8787/api/tasks -H 'content-type: application/json' \
 curl localhost:8787/api/stats
 ```
 
-要鉴权就设环境变量 `BRIDGE_TOKEN`（只走环境变量，绝不写进仓库），之后请求带 `Authorization: Bearer <token>`。完整路由表见 [docs/api.md](docs/api.md)。
+要鉴权就设环境变量 `BRIDGE_TOKEN`（只走环境变量，绝不写进仓库），之后请求带 `Authorization: Bearer <token>`；设了 token 后工作台首页 `/` 同样要鉴权（`/health` 始终开放，方便探活）。完整路由表见 [docs/api.md](docs/api.md)。
+
+### 限流与请求体上限
+
+- 每 IP 固定窗口限流：默认 **300 次/分钟**，超限返回 `429` + `Retry-After` 头；`/health` 豁免。环境变量 `BRIDGE_RATE_LIMIT_MAX` 可改上限，设 `0` 关闭。防的是 token 暴力猜和微信入站被刷爆模型额度。注意反向代理后所有请求同 IP 时按总量计，上限要相应调大。
+- 请求体上限 **1MiB**，超限直接 `413`，防大 body 打爆内存（任务/事件都是小 JSON，正常用不到）。
+- Bearer token 用恒时比较校验，防时序侧信道逐字猜。
 
 ## 三条线怎么对接
 
@@ -93,9 +99,28 @@ curl localhost:8787/api/stats
 ## 安全约定（硬规矩）
 
 - 仓库里**绝无**密钥、订阅链接、真实姓名/学校等个人信息；`.gitignore` 已挡 `.env`、`data/`、`*token*`、`*secret*`、订阅/节点配置。
-- 入库前自动脱敏：`payload/detail/meta/artifacts` 里名字带 `key/token/secret/password/auth/cookie/subscription` 等的字段一律打成 `[redacted]`，误投递也不会把凭证落盘。
-- API 默认只听 `127.0.0.1`；要对外先设 `BRIDGE_TOKEN` 再改 host。
+- 入库前自动脱敏，两层：
+  - **字段级**：`payload/detail/meta/artifacts` 里名字带 `key/token/secret/password/auth/cookie/subscription` 等的字段一律打成 `[redacted]`（嵌套对象/数组递归处理），误投递也不会把凭证落盘。
+  - **自由文本级**（`redactString`）：任务标题/source/结果摘要、错误消息和日志里夹带的密钥形态也打码——`Bearer xxx`、常见密钥前缀（`sk-`、GitHub/AWS/Slack token 形态）、`api_key=xxx` 这类 key=value、URL 查询参数 `?token=xxx`。普通文本原样保留，不误伤。500 响应只回 `internal error`，细节脱敏后进服务端日志。
+- API 默认只听 `127.0.0.1`；要对外先设 `BRIDGE_TOKEN` 再改 host，并确认限流上限够用（见上）。
 - CI 带密钥扫描，疑似凭证混进提交直接红。
+
+## 运维：过期清理与卡死回收
+
+JSON 状态文件不会无限涨，两个维护动作 CLI 和 REST 都有，建议挂 cron 每天跑一次：
+
+```bash
+# 清过保留期的终态数据（默认 30 天）：done/failed/cancelled 任务、已 ack 守护事件、posted/cancelled/failed 帖子
+# queued/running 任务、未 ack 事件、scheduled 帖子永不删
+node src/cli.ts maintenance prune --retention-days 30
+curl -X POST localhost:8787/api/maintenance/prune -H 'content-type: application/json' -d '{"retentionMs":2592000000}'
+
+# 回收卡死的 running 任务：claim 后超过时限没回填结果的退回 queued，worker 死了任务不卡死
+node src/cli.ts task reclaim-stale --max-age-minutes 60
+curl -X POST localhost:8787/api/tasks/reclaim-stale -H 'content-type: application/json' -d '{"maxAgeMs":3600000}'
+```
+
+两个动作都返回实际清理/回收数量，参数非法（负数/NaN）直接报错不执行。
 
 ## 目录
 
@@ -103,10 +128,13 @@ curl localhost:8787/api/stats
 src/
   types.ts    核心类型（任务/守护事件/预排帖）
   bridge.ts   队列核心：投递、claim、结果回填、due 查询、stats
-  server.ts   node:http REST API（零依赖）
+  server.ts   node:http REST API（零依赖，含限流/鉴权/请求体上限）
   cli.ts      CLI（输出全 JSON，方便脚本消费）
   store.ts    JSON 文件存储（临时文件+rename 原子写）
-  redact.ts   入库脱敏
+  redact.ts   入库脱敏（字段级 + 自由文本密钥形态）
+  assistant.ts 微信 AI 助手通用层（BYOK，没配密钥明确报错）
+  dashboard.ts 工作台首页渲染
+  features.ts  功能矩阵/示例句/FAQ（CLI 与工作台共用）
 scripts/bridge.sh   Shell 胶水：cron/守护一行调用
 sql/schema.sql      可选 SQL 数据层镜像（迁 SQLite/Postgres 时用）
 test/               node:test 用例（核心/REST/CLI）
@@ -126,6 +154,8 @@ npm test
 ## 路线图
 
 - [ ] SQLite 存储后端（按 `sql/schema.sql`），JSON 存储保留作默认
-- [ ] 任务重试/超时回收（running 太久自动回 queued）
+- [x] 任务超时回收（running 太久自动回 queued，`task reclaim-stale`）
+- [x] 过期清理（终态数据过保留期自动清，`maintenance prune`）
+- [x] API 限流 + 自由文本脱敏
 - [ ] 守护事件 webhook 推送（替代轮询 `guard list --unacked`）
 - [ ] 预排队列冲突检测（同一平台同一时段多帖提醒）

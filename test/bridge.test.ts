@@ -155,3 +155,39 @@ test("reclaimStaleRunning returns stuck tasks to queued", () => {
   assert.equal(bridge.claimNext("worker-2")?.id, task.id);
   assert.throws(() => bridge.reclaimStaleRunning(0), BridgeError);
 });
+
+test("redact masks other credential prefixes and nested structures", async () => {
+  const { redact, redactString } = await import("../src/redact.ts");
+  // 拼接构造假值，避免 CI 密钥扫描把测试字面量误报
+  const fakes = [
+    "ghp_" + "A".repeat(24),
+    "github_pat_" + "B".repeat(24),
+    "AKIA" + "C".repeat(16),
+    "xoxb-" + "1234567890abcd",
+  ];
+  for (const fake of fakes) {
+    assert.equal(redactString(`leaked ${fake} end`), "leaked [redacted] end");
+  }
+  assert.deepEqual(
+    redact({ nested: [{ apiToken: "x", note: "ok" }], count: 3, flag: true, nil: null }),
+    { nested: [{ apiToken: "[redacted]", note: "ok" }], count: 3, flag: true, nil: null },
+  );
+});
+
+test("prune/reclaim reject non-finite parameters", () => {
+  const bridge = new WorkflowBridge(null);
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    assert.throws(() => bridge.pruneExpired({ retentionMs: bad }), BridgeError);
+  }
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -5]) {
+    assert.throws(() => bridge.reclaimStaleRunning(bad), BridgeError);
+  }
+  // retentionMs=0 合法：只清已过期的终态，活跃数据不动
+  const queued = bridge.enqueueTask({ kind: "demo", title: "keep" });
+  assert.deepEqual(bridge.pruneExpired({ retentionMs: 0 }), {
+    tasks: 0,
+    guardEvents: 0,
+    posts: 0,
+  });
+  assert.equal(bridge.getTask(queued.id).status, "queued");
+});

@@ -152,3 +152,44 @@ test("REST: maintenance prune and reclaim-stale endpoints", async () => {
     assert.deepEqual(await prune.json(), { tasks: 0, guardEvents: 0, posts: 0 });
   });
 });
+
+test("REST: rate limit can be disabled and window resets", async () => {
+  const disabled = createBridgeServer(new WorkflowBridge(null), {
+    token: undefined,
+    rateLimitMax: 0,
+  });
+  await new Promise<void>((resolve) => disabled.listen(0, "127.0.0.1", resolve));
+  const disabledBase = `http://127.0.0.1:${(disabled.address() as AddressInfo).port}`;
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal((await fetch(`${disabledBase}/api/stats`)).status, 200);
+    }
+  } finally {
+    disabled.close();
+  }
+
+  const windowed = createBridgeServer(new WorkflowBridge(null), {
+    token: undefined,
+    rateLimitMax: 1,
+    rateLimitWindowMs: 60,
+  });
+  await new Promise<void>((resolve) => windowed.listen(0, "127.0.0.1", resolve));
+  const windowedBase = `http://127.0.0.1:${(windowed.address() as AddressInfo).port}`;
+  try {
+    assert.equal((await fetch(`${windowedBase}/api/stats`)).status, 200);
+    assert.equal((await fetch(`${windowedBase}/api/stats`)).status, 429);
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    assert.equal((await fetch(`${windowedBase}/api/stats`)).status, 200);
+  } finally {
+    windowed.close();
+  }
+
+  assert.throws(
+    () => createBridgeServer(new WorkflowBridge(null), { rateLimitMax: -1 }),
+    /invalid rateLimitMax/,
+  );
+  assert.throws(
+    () => createBridgeServer(new WorkflowBridge(null), { rateLimitWindowMs: 0 }),
+    /invalid rateLimitWindowMs/,
+  );
+});
