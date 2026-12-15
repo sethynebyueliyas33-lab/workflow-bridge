@@ -191,3 +191,73 @@ test("prune/reclaim reject non-finite parameters", () => {
   });
   assert.equal(bridge.getTask(queued.id).status, "queued");
 });
+
+test("input validation: bad shapes rejected, state untouched", async () => {
+  const bridge = new WorkflowBridge(null);
+  assert.throws(
+    () => bridge.enqueueTask({ kind: "demo", title: "t", payload: [] as never }),
+    BridgeError,
+  );
+  assert.throws(
+    () => bridge.enqueueTask({ kind: "demo", title: "t", source: 42 as never }),
+    BridgeError,
+  );
+  assert.throws(() => bridge.enqueueTask(null as never), BridgeError);
+  assert.throws(
+    () => bridge.enqueueTask({ kind: "x".repeat(129), title: "t" }),
+    /exceeds 128/,
+  );
+  const task = bridge.enqueueTask({ kind: "demo", title: "t" });
+  bridge.claimTask(task.id, "w");
+  assert.throws(
+    () => bridge.reportResult(task.id, { ok: "yes" as never, summary: "s" }),
+    /"ok" must be a boolean/,
+  );
+  assert.equal(bridge.getTask(task.id).status, "running");
+  assert.throws(
+    () => bridge.emitGuardEvent({ name: "x", level: "fatal" as never }),
+    /"level"/,
+  );
+  assert.throws(
+    () =>
+      bridge.schedulePost({
+        platform: "x",
+        text: "t",
+        scheduledAt: new Date().toISOString(),
+        media: [123 as never],
+      }),
+    /"media"/,
+  );
+  assert.throws(() => bridge.listTasks({ status: "bogus" as never }), /invalid task status/);
+  assert.throws(() => bridge.listPosts({ status: "bogus" as never }), /invalid post status/);
+
+  const post = bridge.schedulePost({
+    platform: "x",
+    text: "t",
+    scheduledAt: new Date().toISOString(),
+  });
+  assert.throws(() => bridge.markPosted(post.id, "javascript:alert(1)"), /http\(s\)/);
+  assert.equal(bridge.listPosts({ status: "scheduled" }).length, 1);
+  const posted = bridge.markPosted(post.id, "https://example.com/p/1?token=supersecretvalue");
+  assert.ok(!posted.url?.includes("supersecretvalue"));
+
+  const { Dedupe } = await import("../src/assistant.ts");
+  const dedupe = new Dedupe();
+  assert.equal(dedupe.check(""), true);
+  assert.equal(dedupe.check("m1"), true);
+  assert.equal(dedupe.check("m1"), false);
+});
+
+test("store: corrupt or misshapen state file fails clearly, save is 0600", async () => {
+  const { writeFileSync, statSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "workflow-bridge-"));
+  const bad = join(dir, "bad.json");
+  writeFileSync(bad, "{not json", "utf8");
+  assert.throws(() => new WorkflowBridge(bad), /not valid JSON/);
+  const misshapen = join(dir, "shape.json");
+  writeFileSync(misshapen, JSON.stringify({ tasks: {} }), "utf8");
+  assert.throws(() => new WorkflowBridge(misshapen), /"tasks" must be an array/);
+  const good = join(dir, "good.json");
+  new WorkflowBridge(good).enqueueTask({ kind: "demo", title: "t" });
+  assert.equal(statSync(good).mode & 0o777, 0o600);
+});

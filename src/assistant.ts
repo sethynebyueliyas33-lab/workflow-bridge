@@ -86,7 +86,9 @@ export function organizeFiles(dir: string, apply = false): { file: string; to: s
 export class Dedupe {
   #seen = new Set<string>();
   check(id: string): boolean {
-    if (!id || this.#seen.has(id)) return false;
+    // 没带 msgId 的入站无法去重：放行处理，不能当重复消息静默丢掉
+    if (!id) return true;
+    if (this.#seen.has(id)) return false;
     this.#seen.add(id);
     if (this.#seen.size > 5000) this.#seen = new Set([...this.#seen].slice(-2500));
     return true;

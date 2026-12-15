@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import type { BridgeState } from "./types.ts";
 
@@ -14,7 +15,18 @@ export class JsonStore {
   constructor(path: string | null) {
     this.#path = path;
     if (path && existsSync(path)) {
-      const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<BridgeState>;
+      let parsed: Partial<BridgeState>;
+      try {
+        parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<BridgeState>;
+      } catch {
+        // 不回显文件内容（可能夹带 payload），只报路径让运维处理
+        throw new Error(`workflow-bridge state file is not valid JSON: ${path}`);
+      }
+      for (const key of ["tasks", "guardEvents", "posts"] as const) {
+        if (parsed[key] !== undefined && !Array.isArray(parsed[key])) {
+          throw new Error(`workflow-bridge state file field "${key}" must be an array: ${path}`);
+        }
+      }
       this.#state = {
         tasks: parsed.tasks ?? [],
         guardEvents: parsed.guardEvents ?? [],
@@ -32,8 +44,14 @@ export class JsonStore {
   save(): void {
     if (!this.#path) return;
     mkdirSync(dirname(this.#path), { recursive: true });
-    const tmp = `${this.#path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.#state, null, 2) + "\n", "utf8");
-    renameSync(tmp, this.#path);
+    // 临时名带 pid+随机：两个进程同写不互相踩；0600 防同机其他用户读 payload
+    const tmp = `${this.#path}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify(this.#state, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, this.#path);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      throw err;
+    }
   }
 }

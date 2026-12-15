@@ -22,6 +22,14 @@ export interface ServerOptions {
   rateLimitWindowMs?: number;
 }
 
+/** 所有响应带安全头：状态/统计不进缓存、不被嵌套、不被嗅探类型。 */
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cache-control": "no-store",
+};
+
 function send(
   res: ServerResponse,
   status: number,
@@ -29,11 +37,15 @@ function send(
   headers: Record<string, string> = {},
 ): void {
   if (status === 204) {
-    res.writeHead(204);
+    res.writeHead(204, SECURITY_HEADERS);
     res.end();
     return;
   }
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", ...headers });
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    ...SECURITY_HEADERS,
+    ...headers,
+  });
   res.end(JSON.stringify(body, null, 2) + "\n");
 }
 
@@ -82,6 +94,10 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   }
   const text = Buffer.concat(chunks).toString("utf8").trim();
   if (!text) return {};
+  const contentType = req.headers["content-type"];
+  if (contentType && !/\bjson\b/i.test(contentType)) {
+    throw new BridgeError("content-type must be application/json", 415);
+  }
   const parsed: unknown = JSON.parse(text);
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new BridgeError("request body must be a JSON object");
@@ -109,7 +125,7 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
     throw new BridgeError(`invalid rateLimitWindowMs: ${rateLimitWindowMs}`);
   }
   const limiter = new RateLimiter(rateLimitMax, rateLimitWindowMs);
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     void (async () => {
       const method = req.method ?? "GET";
       let path = "/";
@@ -123,14 +139,24 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
           return send(res, 429, { error: "rate limit exceeded" }, { "retry-after": String(retryAfter) });
         }
         if (token && !authorized(req.headers.authorization, token)) {
-          return send(res, 401, { error: "unauthorized" });
+          return send(res, 401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
         }
         if (path === "/" && method === "GET") {
-          res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+          res.writeHead(200, {
+            "content-type": "text/html; charset=utf-8",
+            ...SECURITY_HEADERS,
+            "content-security-policy":
+              "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+          });
           return res.end(dashboardHtml(bridge));
         }
 
-        const seg = path.split("/").filter(Boolean); // e.g. ["api","tasks",":id","result"]
+        let seg: string[];
+        try {
+          seg = path.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+        } catch {
+          return send(res, 400, { error: "malformed URL encoding" });
+        } // e.g. ["api","tasks",":id","result"]
         if (seg[0] !== "api") return send(res, 404, { error: `not found: ${path}` });
         const [, resource, id, action] = seg;
         const body = method === "POST" ? await readJson(req) : {};
@@ -233,6 +259,11 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
       }
     })();
   });
+  // 慢连接防护：请求头 10s 内发完；整请求 120s（微信入站模型 60s+网关 15s 留余量）
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 120_000;
+  server.keepAliveTimeout = 5_000;
+  return server;
 }
 
 export function listen(bridge: WorkflowBridge, options: ServerOptions = {}): Promise<Server> {
@@ -242,8 +273,10 @@ export function listen(bridge: WorkflowBridge, options: ServerOptions = {}): Pro
     throw new BridgeError(`invalid port: ${port}`);
   }
   const server = createBridgeServer(bridge, options);
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
     server.listen(port, host, () => {
+      server.removeListener("error", reject);
       console.log(`workflow-bridge listening on http://${host}:${port}`);
       resolve(server);
     });

@@ -41,7 +41,7 @@ Windows 用 `powershell -ExecutionPolicy Bypass -File install.ps1`。
 
 ```bash
 
-# 跑测试（25 个用例：任务全生命周期 / 守护事件 / 预排队列 / REST / CLI 端到端 / 限流 / 脱敏 / 清理回收）
+# 跑测试（28 个用例：任务全生命周期 / 守护事件 / 预排队列 / REST / CLI 端到端 / 限流 / 脱敏 / 清理回收 / 输入校验 / 安全头）
 npm test
 
 # 投递一个任务
@@ -103,6 +103,7 @@ curl localhost:8787/api/stats
   - **字段级**：`payload/detail/meta/artifacts` 里名字带 `key/token/secret/password/auth/cookie/subscription` 等的字段一律打成 `[redacted]`（嵌套对象/数组递归处理），误投递也不会把凭证落盘。
   - **自由文本级**（`redactString`）：任务标题/source/结果摘要、错误消息和日志里夹带的密钥形态也打码——`Bearer xxx`、常见密钥前缀（`sk-`、GitHub/AWS/Slack token 形态）、`api_key=xxx` 这类 key=value、URL 查询参数 `?token=xxx`。普通文本原样保留，不误伤。500 响应只回 `internal error`，细节脱敏后进服务端日志。
 - API 默认只听 `127.0.0.1`；要对外先设 `BRIDGE_TOKEN` 再改 host，并确认限流上限够用（见上）。
+- 入参全校验：结构化字段必须是对象、枚举/布尔/长度都查，坏形状回 `400` 且不改状态；回填帖子链接只收 http(s)，查询串 token 入库前打码。状态文件落盘 `0600` + 唯一临时名原子替换；文件损坏或形状不对启动时明确报错，不回显内容。微信入站没带 `msgId` 时无法去重、照常处理，不静默丢消息。
 - CI 带密钥扫描，疑似凭证混进提交直接红。
 
 ## 运维：过期清理与卡死回收

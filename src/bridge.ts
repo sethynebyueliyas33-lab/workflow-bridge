@@ -22,11 +22,33 @@ export class BridgeError extends Error {
   }
 }
 
-function requireString(value: unknown, field: string): string {
+function requireString(value: unknown, field: string, maxLength = 2000): string {
   if (typeof value !== "string" || value.trim() === "") {
     throw new BridgeError(`field "${field}" must be a non-empty string`);
   }
+  if (value.length > maxLength) {
+    throw new BridgeError(`field "${field}" exceeds ${maxLength} characters`);
+  }
   return value;
+}
+
+/** 可选结构化字段必须是普通对象：数组/字符串混进来会污染落盘类型，后续读取全崩。 */
+function optionalRecord(
+  value: Record<string, unknown> | undefined,
+  field: string,
+): Record<string, unknown> | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new BridgeError(`field "${field}" must be an object`);
+  }
+  return value;
+}
+
+function requireInput<T extends object>(input: T, what: string): T {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    throw new BridgeError(`${what} input must be an object`);
+  }
+  return input;
 }
 
 const now = (): string => new Date().toISOString();
@@ -52,17 +74,18 @@ export class WorkflowBridge {
 
   // ---- 任务投递 / 状态 / 结果回填 ----
 
-  enqueueTask(input: TaskInput): Task {
+  enqueueTask(rawInput: TaskInput): Task {
+    const input = requireInput(rawInput, "task");
     if (input.priority !== undefined && !Number.isFinite(input.priority)) {
       throw new BridgeError(`field "priority" must be a finite number`);
     }
     const task: Task = {
       id: randomUUID(),
-      kind: requireString(input.kind, "kind"),
+      kind: requireString(input.kind, "kind", 128),
       title: redactString(requireString(input.title, "title")),
-      payload: redactRecord(input.payload),
+      payload: redactRecord(optionalRecord(input.payload, "payload")),
       priority: input.priority ?? 0,
-      source: redactString(input.source ?? "manual"),
+      source: redactString(input.source === undefined ? "manual" : requireString(input.source, "source", 128)),
       status: "queued",
       createdAt: now(),
       claimedAt: null,
@@ -76,6 +99,12 @@ export class WorkflowBridge {
   }
 
   listTasks(filter: { status?: TaskStatus; kind?: string } = {}): Task[] {
+    if (
+      filter.status !== undefined &&
+      !["queued", "running", "done", "failed", "cancelled"].includes(filter.status)
+    ) {
+      throw new BridgeError(`invalid task status filter: ${filter.status}`);
+    }
     return this.#store.state.tasks.filter(
       (t) =>
         (filter.status === undefined || t.status === filter.status) &&
@@ -100,7 +129,7 @@ export class WorkflowBridge {
   }
 
   claimTask(id: string, worker: string): Task {
-    const claimedBy = requireString(worker, "worker");
+    const claimedBy = requireString(worker, "worker", 128);
     const task = this.getTask(id);
     if (task.status !== "queued") {
       throw new BridgeError(`task ${id} is ${task.status}, not queued`, 409);
@@ -113,15 +142,19 @@ export class WorkflowBridge {
   }
 
   /** 结果回填：running/queued 任务写入结果并置 done/failed。 */
-  reportResult(id: string, result: TaskResult): Task {
+  reportResult(id: string, rawResult: TaskResult): Task {
+    const result = requireInput(rawResult, "result");
+    if (typeof result.ok !== "boolean") {
+      throw new BridgeError(`field "ok" must be a boolean`);
+    }
     const task = this.getTask(id);
     if (task.status === "done" || task.status === "failed" || task.status === "cancelled") {
       throw new BridgeError(`task ${id} already ${task.status}`, 409);
     }
     task.result = {
       ok: result.ok,
-      summary: redactString(requireString(result.summary, "summary")),
-      artifacts: redactRecord(result.artifacts),
+      summary: redactString(requireString(result.summary, "summary", 10_000)),
+      artifacts: redactRecord(optionalRecord(result.artifacts, "artifacts")),
     };
     task.status = result.ok ? "done" : "failed";
     task.finishedAt = now();
@@ -142,12 +175,16 @@ export class WorkflowBridge {
 
   // ---- 微信守护事件 ----
 
-  emitGuardEvent(input: GuardEventInput): GuardEvent {
+  emitGuardEvent(rawInput: GuardEventInput): GuardEvent {
+    const input = requireInput(rawInput, "guard event");
+    if (input.level !== undefined && !["info", "warn", "error"].includes(input.level)) {
+      throw new BridgeError(`field "level" must be info, warn or error`);
+    }
     const event: GuardEvent = {
       id: randomUUID(),
-      name: requireString(input.name, "name"),
+      name: requireString(input.name, "name", 128),
       level: input.level ?? "info",
-      detail: redactRecord(input.detail),
+      detail: redactRecord(optionalRecord(input.detail, "detail")),
       createdAt: now(),
       ackedAt: null,
     };
@@ -174,18 +211,27 @@ export class WorkflowBridge {
 
   // ---- 帖子预排队列 ----
 
-  schedulePost(input: PostInput): ScheduledPost {
-    const scheduledAt = requireString(input.scheduledAt, "scheduledAt");
+  schedulePost(rawInput: PostInput): ScheduledPost {
+    const input = requireInput(rawInput, "post");
+    if (
+      input.media !== undefined &&
+      (!Array.isArray(input.media) ||
+        input.media.length > 20 ||
+        input.media.some((m) => typeof m !== "string" || m.length > 2048))
+    ) {
+      throw new BridgeError(`field "media" must be an array of at most 20 strings`);
+    }
+    const scheduledAt = requireString(input.scheduledAt, "scheduledAt", 64);
     if (Number.isNaN(Date.parse(scheduledAt))) {
       throw new BridgeError(`scheduledAt is not a valid ISO 8601 time: ${scheduledAt}`);
     }
     const post: ScheduledPost = {
       id: randomUUID(),
-      platform: requireString(input.platform, "platform"),
-      text: requireString(input.text, "text"),
+      platform: requireString(input.platform, "platform", 128),
+      text: requireString(input.text, "text", 20_000),
       scheduledAt: new Date(scheduledAt).toISOString(),
       media: input.media ?? [],
-      meta: redactRecord(input.meta),
+      meta: redactRecord(optionalRecord(input.meta, "meta")),
       status: "scheduled",
       createdAt: now(),
       postedAt: null,
@@ -197,6 +243,12 @@ export class WorkflowBridge {
   }
 
   listPosts(filter: { status?: PostStatus; platform?: string } = {}): ScheduledPost[] {
+    if (
+      filter.status !== undefined &&
+      !["scheduled", "posted", "cancelled", "failed"].includes(filter.status)
+    ) {
+      throw new BridgeError(`invalid post status filter: ${filter.status}`);
+    }
     return this.#store.state.posts
       .filter(
         (p) =>
@@ -218,9 +270,23 @@ export class WorkflowBridge {
     if (post.status !== "scheduled") {
       throw new BridgeError(`post ${id} is ${post.status}, not scheduled`, 409);
     }
+    let safeUrl: string | null = null;
+    if (url !== undefined) {
+      let parsed: URL;
+      try {
+        parsed = new URL(requireString(url, "url", 2048));
+      } catch {
+        throw new BridgeError(`field "url" must be a valid http(s) URL`);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new BridgeError(`field "url" must be a valid http(s) URL`);
+      }
+      // 回填链接常带分享参数，查询串里的 token 入库前打码
+      safeUrl = redactString(parsed.toString());
+    }
     post.status = "posted";
     post.postedAt = now();
-    post.url = url ?? null;
+    post.url = safeUrl;
     this.#store.save();
     return post;
   }

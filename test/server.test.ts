@@ -171,14 +171,14 @@ test("REST: rate limit can be disabled and window resets", async () => {
   const windowed = createBridgeServer(new WorkflowBridge(null), {
     token: undefined,
     rateLimitMax: 1,
-    rateLimitWindowMs: 60,
+    rateLimitWindowMs: 500,
   });
   await new Promise<void>((resolve) => windowed.listen(0, "127.0.0.1", resolve));
   const windowedBase = `http://127.0.0.1:${(windowed.address() as AddressInfo).port}`;
   try {
     assert.equal((await fetch(`${windowedBase}/api/stats`)).status, 200);
     assert.equal((await fetch(`${windowedBase}/api/stats`)).status, 429);
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    await new Promise((resolve) => setTimeout(resolve, 600));
     assert.equal((await fetch(`${windowedBase}/api/stats`)).status, 200);
   } finally {
     windowed.close();
@@ -192,4 +192,37 @@ test("REST: rate limit can be disabled and window resets", async () => {
     () => createBridgeServer(new WorkflowBridge(null), { rateLimitWindowMs: 0 }),
     /invalid rateLimitWindowMs/,
   );
+});
+
+test("REST: security headers, 401 challenge, 415 non-JSON body, timeouts set", async () => {
+  const server = createBridgeServer(new WorkflowBridge(null), { token: "t" });
+  assert.equal(server.headersTimeout, 10_000);
+  assert.equal(server.requestTimeout, 120_000);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const health = await fetch(`${base}/health`);
+    assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(health.headers.get("cache-control"), "no-store");
+    assert.equal(health.headers.get("x-frame-options"), "DENY");
+    const denied = await fetch(`${base}/api/stats`);
+    assert.equal(denied.status, 401);
+    assert.equal(denied.headers.get("www-authenticate"), "Bearer");
+    const dashboard = await fetch(`${base}/`, {
+      headers: { authorization: "Bearer t" },
+    });
+    assert.match(dashboard.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+    const wrongType = await fetch(`${base}/api/tasks`, {
+      method: "POST",
+      headers: { authorization: "Bearer t", "content-type": "text/plain" },
+      body: JSON.stringify({ kind: "demo", title: "t" }),
+    });
+    assert.equal(wrongType.status, 415);
+    const badFilter = await fetch(`${base}/api/tasks?status=bogus`, {
+      headers: { authorization: "Bearer t" },
+    });
+    assert.equal(badFilter.status, 400);
+  } finally {
+    server.close();
+  }
 });
