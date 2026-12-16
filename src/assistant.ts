@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, statSync } from "node:fs";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
+import { redactString } from "./redact.ts";
 
 /**
  * 微信 AI 助手通用层（BYOK，自备密钥/网关）：
@@ -36,7 +37,7 @@ export async function chatReply(cfg: AssistantConfig, messages: { role: string; 
     body: JSON.stringify({ model: cfg.model, messages }),
     signal: AbortSignal.timeout(60_000),
   });
-  if (!res.ok) throw new Error(`模型接口 ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`模型接口 ${res.status}: ${redactString((await res.text()).slice(0, 200))}`);
   const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
   const text = data.choices?.[0]?.message?.content;
   if (!text) throw new Error("模型接口没返回内容");
@@ -58,7 +59,7 @@ export async function generateImage(cfg: AssistantConfig, prompt: string, fetchF
     body: JSON.stringify({ prompt, n: 1 }),
     signal: AbortSignal.timeout(120_000),
   });
-  if (!res.ok) throw new Error(`生图接口 ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`生图接口 ${res.status}: ${redactString((await res.text()).slice(0, 200))}`);
   const data = (await res.json()) as { data?: { url?: string; b64_json?: string }[] };
   const url = data.data?.[0]?.url;
   if (!url) throw new Error("生图接口没返回 url");
@@ -73,10 +74,17 @@ export function organizeFiles(dir: string, apply = false): { file: string; to: s
     if (!statSync(full).isFile()) continue;
     const ext = extname(name).slice(1).toLowerCase() || "noext";
     const destDir = join(dir, ext);
-    plan.push({ file: name, to: join(ext, name) });
+    // 目标已存在时加序号，绝不 rename 覆盖已有文件（POSIX rename 会静默覆盖）
+    let destName = name;
+    if (existsSync(join(destDir, destName))) {
+      const stem = basename(name, extname(name));
+      const suffix = extname(name);
+      for (let i = 1; existsSync(join(destDir, destName)); i++) destName = `${stem}-${i}${suffix}`;
+    }
+    plan.push({ file: name, to: join(ext, destName) });
     if (apply) {
       if (!existsSync(destDir)) mkdirSync(destDir, { recursive: true });
-      renameSync(full, join(destDir, name));
+      renameSync(full, join(destDir, destName));
     }
   }
   return plan;

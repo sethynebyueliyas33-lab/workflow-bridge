@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkflowBridge } from "../src/bridge.ts";
@@ -42,4 +42,21 @@ test("去重与整理文件", () => {
   assert.equal(plan.length, 2); assert.equal(existsSync(join(dir, "a.txt")), true);
   organizeFiles(dir, true);
   assert.equal(existsSync(join(dir, "txt", "a.txt")), true);
+});
+
+test("上游错误脱敏 + 整理文件不覆盖", async () => {
+  const cfg = configFromEnv({ ASSISTANT_API_KEY: "test" });
+  const fakeErr = async () => new Response("bad key sk-" + "a".repeat(24), { status: 401 });
+  await assert.rejects(
+    () => chatReply(cfg, [{ role: "user", content: "hi" }], fakeErr as never),
+    (e: Error) => /401/.test(e.message) && !e.message.includes("sk-" + "a".repeat(24)),
+  );
+  const dir = mkdtempSync(join(tmpdir(), "org2-"));
+  mkdirSync(join(dir, "txt"));
+  writeFileSync(join(dir, "txt", "a.txt"), "old");
+  writeFileSync(join(dir, "a.txt"), "new");
+  const plan = organizeFiles(dir, true);
+  assert.equal(plan[0]?.to, join("txt", "a-1.txt"));
+  assert.equal(readFileSync(join(dir, "txt", "a.txt"), "utf8"), "old");
+  assert.equal(readFileSync(join(dir, "txt", "a-1.txt"), "utf8"), "new");
 });
