@@ -30,17 +30,36 @@ export function redactString(text: string): string {
   return out;
 }
 
-export function redact(value: unknown): unknown {
+/**
+ * 递归深度上限：payload/detail 是小结构化数据，32 层绰绰有余。
+ * 超限截断成标记而不是爆栈——深嵌套 JSON 或库调用方传入的循环引用
+ * 以前会让 redact 抛 RangeError，把一次投递打成 500。
+ */
+const MAX_DEPTH = 32;
+
+function redactValue(value: unknown, depth: number): unknown {
+  if (depth > MAX_DEPTH) return "[truncated]";
   if (typeof value === "string") return redactString(value);
-  if (Array.isArray(value)) return value.map(redact);
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, depth + 1));
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = SENSITIVE_KEY.test(k) ? "[redacted]" : redact(v);
+      // defineProperty 而非 out[k]=：__proto__ 键直接赋值会改掉 out 的原型、
+      // 且该键从 JSON 落盘里静默消失；定义成自有数据属性后原样保留、原型不动。
+      Object.defineProperty(out, k, {
+        value: SENSITIVE_KEY.test(k) ? "[redacted]" : redactValue(v, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   }
   return value;
+}
+
+export function redact(value: unknown): unknown {
+  return redactValue(value, 0);
 }
 
 export function redactRecord(

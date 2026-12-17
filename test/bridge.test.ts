@@ -174,6 +174,38 @@ test("redact masks other credential prefixes and nested structures", async () =>
   );
 });
 
+test("redact keeps __proto__ as own data property, prototype untouched", async () => {
+  const { redact } = await import("../src/redact.ts");
+  const payload = JSON.parse(
+    '{"__proto__":{"polluted":1,"api_key":"x"},"constructor":{"prototype":2},"keep":3}',
+  ) as Record<string, unknown>;
+  const out = redact(payload) as Record<string, unknown>;
+  // 键原样保留（落盘 JSON 里不消失），里面的密钥照样打码
+  assert.equal(Object.hasOwn(out, "__proto__"), true);
+  assert.deepEqual(out["__proto__"], { polluted: 1, api_key: "[redacted]" });
+  assert.equal(JSON.parse(JSON.stringify(out))["__proto__"].polluted, 1);
+  // 结果对象与全局 Object.prototype 都没被污染
+  assert.equal(Object.getPrototypeOf(out), Object.prototype);
+  assert.equal(({} as Record<string, unknown>)["polluted"], undefined);
+  assert.equal(out["keep"], 3);
+});
+
+test("redact truncates cyclic / deeply nested payloads instead of stack overflow", async () => {
+  const { redact } = await import("../src/redact.ts");
+  const cyclic: Record<string, unknown> = { name: "loop" };
+  cyclic["self"] = cyclic;
+  const outCyclic = redact(cyclic);
+  assert.match(JSON.stringify(outCyclic), /\[truncated\]/);
+
+  let deep: Record<string, unknown> = { leaf: true };
+  for (let i = 0; i < 1000; i++) deep = { n: deep };
+  const outDeep = redact(deep);
+  assert.match(JSON.stringify(outDeep), /\[truncated\]/);
+
+  // 正常浅层结构不受截断影响
+  assert.deepEqual(redact({ a: { b: { c: [1, "ok"] } } }), { a: { b: { c: [1, "ok"] } } });
+});
+
 test("prune/reclaim reject non-finite parameters", () => {
   const bridge = new WorkflowBridge(null);
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
