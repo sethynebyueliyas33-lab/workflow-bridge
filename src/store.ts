@@ -22,9 +22,19 @@ export class JsonStore {
         // 不回显文件内容（可能夹带 payload），只报路径让运维处理
         throw new Error(`workflow-bridge state file is not valid JSON: ${path}`);
       }
+      // 顶层必须是对象：null 会在这里下方抛不清晰的 TypeError，
+      // 数组/字符串/数字则 parsed[key] 全是 undefined 被当空状态静默加载，
+      // 下一次 save 就把原文件覆盖掉——宁可明确报错让运维处理，也不丢数据。
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error(`workflow-bridge state file must contain a JSON object: ${path}`);
+      }
       for (const key of ["tasks", "guardEvents", "posts"] as const) {
         if (parsed[key] !== undefined && !Array.isArray(parsed[key])) {
           throw new Error(`workflow-bridge state file field "${key}" must be an array: ${path}`);
+        }
+        // 条目必须是对象：null/标量混进来会让 stats/list 在读 .status 时崩
+        if (parsed[key]?.some((entry) => entry === null || typeof entry !== "object" || Array.isArray(entry))) {
+          throw new Error(`workflow-bridge state file field "${key}" must contain only objects: ${path}`);
         }
       }
       this.#state = {

@@ -289,6 +289,15 @@ test("store: corrupt or misshapen state file fails clearly, save is 0600", async
   const misshapen = join(dir, "shape.json");
   writeFileSync(misshapen, JSON.stringify({ tasks: {} }), "utf8");
   assert.throws(() => new WorkflowBridge(misshapen), /"tasks" must be an array/);
+  // 顶层非对象：null 不许抛 TypeError，数组/标量不许当空状态静默加载后被 save 覆盖
+  for (const [name, content] of [["null.json", "null"], ["arr.json", "[]"], ["str.json", '"x"'], ["num.json", "42"]] as const) {
+    const file = join(dir, name);
+    writeFileSync(file, content, "utf8");
+    assert.throws(() => new WorkflowBridge(file), /must contain a JSON object/);
+  }
+  const nullEntry = join(dir, "null-entry.json");
+  writeFileSync(nullEntry, JSON.stringify({ tasks: [null] }), "utf8");
+  assert.throws(() => new WorkflowBridge(nullEntry), /"tasks" must contain only objects/);
   const good = join(dir, "good.json");
   new WorkflowBridge(good).enqueueTask({ kind: "demo", title: "t" });
   assert.equal(statSync(good).mode & 0o777, 0o600);
