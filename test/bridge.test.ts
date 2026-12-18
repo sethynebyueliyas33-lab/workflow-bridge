@@ -302,3 +302,23 @@ test("store: corrupt or misshapen state file fails clearly, save is 0600", async
   new WorkflowBridge(good).enqueueTask({ kind: "demo", title: "t" });
   assert.equal(statSync(good).mode & 0o777, 0o600);
 });
+
+test("store: entry-level corruption fails clearly instead of NaN stats / silent prune", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "workflow-bridge-"));
+  const cases: [string, unknown, RegExp][] = [
+    ["bad-status.json", { tasks: [{ id: "1", status: "bogus", createdAt: "2026-01-01T00:00:00Z" }] }, /tasks\[0\]\.status/],
+    ["bad-date.json", { tasks: [{ id: "1", status: "done", createdAt: "2026-01-01T00:00:00Z", finishedAt: "junk" }] }, /tasks\[0\]\.finishedAt/],
+    ["dup-id.json", { posts: [
+      { id: "1", status: "scheduled", createdAt: "2026-01-01T00:00:00Z", scheduledAt: "2026-01-02T00:00:00Z" },
+      { id: "1", status: "scheduled", createdAt: "2026-01-01T00:00:00Z", scheduledAt: "2026-01-03T00:00:00Z" },
+    ] }, /posts\[1\]\.id \(duplicate\)/],
+    ["bad-level.json", { guardEvents: [{ id: "1", level: "fatal", createdAt: "2026-01-01T00:00:00Z" }] }, /guardEvents\[0\]\.level/],
+    ["bad-priority.json", { tasks: [{ id: "1", status: "queued", priority: "high", createdAt: "2026-01-01T00:00:00Z" }] }, /tasks\[0\]\.priority/],
+  ];
+  for (const [name, state, pattern] of cases) {
+    const file = join(dir, name);
+    writeFileSync(file, JSON.stringify(state), "utf8");
+    assert.throws(() => new WorkflowBridge(file), pattern, name);
+  }
+});

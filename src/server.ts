@@ -20,6 +20,8 @@ export interface ServerOptions {
    */
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
+  /** 限流表最多记多少个 IP（默认 10000），防海量源 IP 把 Map 撑爆内存。 */
+  rateLimitMaxEntries?: number;
 }
 
 /** 所有响应带安全头：状态/统计不进缓存、不被嵌套、不被嗅探类型。 */
@@ -49,33 +51,45 @@ function send(
   res.end(JSON.stringify(body, null, 2) + "\n");
 }
 
-/** 每 IP 固定窗口限流器；窗口过期条目顺手清，防 Map 无限涨。 */
-class RateLimiter {
+/**
+ * 每 IP 固定窗口限流器。表有硬上限：窗口内涌入海量不同源 IP 时，
+ * 先扫掉过期条目，还满就对新 IP 直接限流（fail closed），
+ * 绝不让 Map 无界涨把进程内存撑爆。已在表里的 IP 不受影响。
+ */
+export class RateLimiter {
   readonly #max: number;
   readonly #windowMs: number;
+  readonly #maxEntries: number;
   readonly #hits = new Map<string, { windowStart: number; count: number }>();
 
-  constructor(max: number, windowMs: number) {
+  constructor(max: number, windowMs: number, maxEntries = 10_000) {
     this.#max = max;
     this.#windowMs = windowMs;
+    this.#maxEntries = maxEntries;
   }
 
   /** 返回 0 表示放行，否则返回应等待的秒数（Retry-After）。 */
   check(ip: string, at: number = Date.now()): number {
     if (this.#max <= 0) return 0;
     const entry = this.#hits.get(ip);
-    if (!entry || at - entry.windowStart >= this.#windowMs) {
-      if (this.#hits.size > 10_000) {
-        for (const [key, value] of this.#hits) {
-          if (at - value.windowStart >= this.#windowMs) this.#hits.delete(key);
-        }
-      }
-      this.#hits.set(ip, { windowStart: at, count: 1 });
-      return 0;
+    if (entry && at - entry.windowStart < this.#windowMs) {
+      entry.count += 1;
+      if (entry.count <= this.#max) return 0;
+      return Math.max(1, Math.ceil((entry.windowStart + this.#windowMs - at) / 1000));
     }
-    entry.count += 1;
-    if (entry.count <= this.#max) return 0;
-    return Math.max(1, Math.ceil((entry.windowStart + this.#windowMs - at) / 1000));
+    if (entry) this.#hits.delete(ip); // 过期条目先腾位
+    if (this.#hits.size >= this.#maxEntries) {
+      let earliest = Infinity;
+      for (const [key, value] of this.#hits) {
+        if (at - value.windowStart >= this.#windowMs) this.#hits.delete(key);
+        else if (value.windowStart < earliest) earliest = value.windowStart;
+      }
+      if (this.#hits.size >= this.#maxEntries) {
+        return Math.max(1, Math.ceil((earliest + this.#windowMs - at) / 1000));
+      }
+    }
+    this.#hits.set(ip, { windowStart: at, count: 1 });
+    return 0;
   }
 }
 
@@ -124,7 +138,11 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
   if (!Number.isFinite(rateLimitWindowMs) || rateLimitWindowMs <= 0) {
     throw new BridgeError(`invalid rateLimitWindowMs: ${rateLimitWindowMs}`);
   }
-  const limiter = new RateLimiter(rateLimitMax, rateLimitWindowMs);
+  const rateLimitMaxEntries = options.rateLimitMaxEntries ?? 10_000;
+  if (!Number.isInteger(rateLimitMaxEntries) || rateLimitMaxEntries < 1) {
+    throw new BridgeError(`invalid rateLimitMaxEntries: ${rateLimitMaxEntries}`);
+  }
+  const limiter = new RateLimiter(rateLimitMax, rateLimitWindowMs, rateLimitMaxEntries);
   const server = createServer((req, res) => {
     void (async () => {
       const method = req.method ?? "GET";

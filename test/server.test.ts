@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { WorkflowBridge } from "../src/bridge.ts";
-import { createBridgeServer } from "../src/server.ts";
+import { createBridgeServer, RateLimiter } from "../src/server.ts";
 
 async function withServer(
   token: string | undefined,
@@ -225,4 +225,23 @@ test("REST: security headers, 401 challenge, 415 non-JSON body, timeouts set", a
   } finally {
     server.close();
   }
+});
+
+test("rate limiter table is hard-capped: flood of new IPs fails closed, known IPs unaffected", () => {
+  const limiter = new RateLimiter(5, 60_000, 3);
+  const t0 = 1_000_000;
+  assert.equal(limiter.check("10.0.0.1", t0), 0);
+  assert.equal(limiter.check("10.0.0.2", t0), 0);
+  assert.equal(limiter.check("10.0.0.3", t0), 0);
+  // Table full of fresh entries: a brand-new IP is limited, not stored.
+  assert.ok(limiter.check("10.0.0.4", t0) >= 1);
+  assert.ok(limiter.check("10.0.0.5", t0) >= 1);
+  // Already-tracked IPs keep their normal allowance.
+  assert.equal(limiter.check("10.0.0.1", t0), 0);
+  // After the window passes, expired entries are swept and new IPs get in.
+  assert.equal(limiter.check("10.0.0.4", t0 + 60_000), 0);
+  assert.throws(
+    () => createBridgeServer(new WorkflowBridge(null), { rateLimitMaxEntries: 0 }),
+    /invalid rateLimitMaxEntries/,
+  );
 });
