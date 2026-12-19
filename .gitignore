@@ -38,3 +38,7 @@ profile*.png
 .DS_Store
 .idea/
 .vscode/
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
+__pycache__/
+*.pyc
