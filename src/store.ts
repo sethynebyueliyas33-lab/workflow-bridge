@@ -107,6 +107,11 @@ export class JsonStore {
     return this.#state;
   }
 
+  /** 事务回滚用：save 失败时把内存状态恢复到变更前，与磁盘保持一致。 */
+  restore(state: BridgeState): void {
+    this.#state = state;
+  }
+
   save(): void {
     if (!this.#path) return;
     mkdirSync(dirname(this.#path), { recursive: true });

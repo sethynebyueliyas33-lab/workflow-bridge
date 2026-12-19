@@ -72,9 +72,33 @@ export class WorkflowBridge {
     this.#store = new JsonStore(dataPath);
   }
 
+  /**
+   * 变更事务：先快照，变更后落盘；save 失败（磁盘满/目录被占等）就把
+   * 内存恢复到变更前再抛错——否则 API 回 500 但内存里任务已经变了，
+   * 与磁盘分叉，调用方重试还会投出重复任务。返回值深克隆，调用方
+   * 改返回对象不会污染内部状态（以前 enqueue 返回的就是存储引用，
+   * 外部改 status/title 直接改掉队列里的任务且不落盘）。
+   */
+  #transact<T>(fn: () => T): T {
+    const backup = structuredClone(this.#store.state);
+    const before = JSON.stringify(backup);
+    try {
+      const result = fn();
+      if (JSON.stringify(this.#store.state) !== before) this.#store.save();
+      return structuredClone(result);
+    } catch (err) {
+      this.#store.restore(backup);
+      throw err;
+    }
+  }
+
   // ---- 任务投递 / 状态 / 结果回填 ----
 
   enqueueTask(rawInput: TaskInput): Task {
+    return this.#transact(() => this.#enqueueTask(rawInput));
+  }
+
+  #enqueueTask(rawInput: TaskInput): Task {
     const input = requireInput(rawInput, "task");
     if (input.priority !== undefined && !Number.isFinite(input.priority)) {
       throw new BridgeError(`field "priority" must be a finite number`);
@@ -94,7 +118,6 @@ export class WorkflowBridge {
       result: null,
     };
     this.#store.state.tasks.push(task);
-    this.#store.save();
     return task;
   }
 
@@ -105,14 +128,20 @@ export class WorkflowBridge {
     ) {
       throw new BridgeError(`invalid task status filter: ${filter.status}`);
     }
-    return this.#store.state.tasks.filter(
-      (t) =>
-        (filter.status === undefined || t.status === filter.status) &&
-        (filter.kind === undefined || t.kind === filter.kind),
+    return structuredClone(
+      this.#store.state.tasks.filter(
+        (t) =>
+          (filter.status === undefined || t.status === filter.status) &&
+          (filter.kind === undefined || t.kind === filter.kind),
+      ),
     );
   }
 
   getTask(id: string): Task {
+    return structuredClone(this.#getTaskRaw(id));
+  }
+
+  #getTaskRaw(id: string): Task {
     const task = this.#store.state.tasks.find((t) => t.id === id);
     if (!task) throw new BridgeError(`task not found: ${id}`, 404);
     return task;
@@ -129,25 +158,32 @@ export class WorkflowBridge {
   }
 
   claimTask(id: string, worker: string): Task {
+    return this.#transact(() => this.#claimTask(id, worker));
+  }
+
+  #claimTask(id: string, worker: string): Task {
     const claimedBy = requireString(worker, "worker", 128);
-    const task = this.getTask(id);
+    const task = this.#getTaskRaw(id);
     if (task.status !== "queued") {
       throw new BridgeError(`task ${id} is ${task.status}, not queued`, 409);
     }
     task.status = "running";
     task.claimedAt = now();
     task.claimedBy = claimedBy;
-    this.#store.save();
     return task;
   }
 
   /** 结果回填：running/queued 任务写入结果并置 done/failed。 */
   reportResult(id: string, rawResult: TaskResult): Task {
+    return this.#transact(() => this.#reportResult(id, rawResult));
+  }
+
+  #reportResult(id: string, rawResult: TaskResult): Task {
     const result = requireInput(rawResult, "result");
     if (typeof result.ok !== "boolean") {
       throw new BridgeError(`field "ok" must be a boolean`);
     }
-    const task = this.getTask(id);
+    const task = this.#getTaskRaw(id);
     if (task.status === "done" || task.status === "failed" || task.status === "cancelled") {
       throw new BridgeError(`task ${id} already ${task.status}`, 409);
     }
@@ -158,24 +194,30 @@ export class WorkflowBridge {
     };
     task.status = result.ok ? "done" : "failed";
     task.finishedAt = now();
-    this.#store.save();
     return task;
   }
 
   cancelTask(id: string): Task {
-    const task = this.getTask(id);
+    return this.#transact(() => this.#cancelTask(id));
+  }
+
+  #cancelTask(id: string): Task {
+    const task = this.#getTaskRaw(id);
     if (task.status !== "queued") {
       throw new BridgeError(`only queued tasks can be cancelled, task is ${task.status}`, 409);
     }
     task.status = "cancelled";
     task.finishedAt = now();
-    this.#store.save();
     return task;
   }
 
   // ---- 微信守护事件 ----
 
   emitGuardEvent(rawInput: GuardEventInput): GuardEvent {
+    return this.#transact(() => this.#emitGuardEvent(rawInput));
+  }
+
+  #emitGuardEvent(rawInput: GuardEventInput): GuardEvent {
     const input = requireInput(rawInput, "guard event");
     if (input.level !== undefined && !["info", "warn", "error"].includes(input.level)) {
       throw new BridgeError(`field "level" must be info, warn or error`);
@@ -189,29 +231,37 @@ export class WorkflowBridge {
       ackedAt: null,
     };
     this.#store.state.guardEvents.push(event);
-    this.#store.save();
     return event;
   }
 
   listGuardEvents(filter: { unackedOnly?: boolean; name?: string } = {}): GuardEvent[] {
-    return this.#store.state.guardEvents.filter(
-      (e) =>
-        (!filter.unackedOnly || e.ackedAt === null) &&
-        (filter.name === undefined || e.name === filter.name),
+    return structuredClone(
+      this.#store.state.guardEvents.filter(
+        (e) =>
+          (!filter.unackedOnly || e.ackedAt === null) &&
+          (filter.name === undefined || e.name === filter.name),
+      ),
     );
   }
 
   ackGuardEvent(id: string): GuardEvent {
+    return this.#transact(() => this.#ackGuardEvent(id));
+  }
+
+  #ackGuardEvent(id: string): GuardEvent {
     const event = this.#store.state.guardEvents.find((e) => e.id === id);
     if (!event) throw new BridgeError(`guard event not found: ${id}`, 404);
     event.ackedAt ??= now();
-    this.#store.save();
     return event;
   }
 
   // ---- 帖子预排队列 ----
 
   schedulePost(rawInput: PostInput): ScheduledPost {
+    return this.#transact(() => this.#schedulePost(rawInput));
+  }
+
+  #schedulePost(rawInput: PostInput): ScheduledPost {
     const input = requireInput(rawInput, "post");
     if (
       input.media !== undefined &&
@@ -238,7 +288,6 @@ export class WorkflowBridge {
       url: null,
     };
     this.#store.state.posts.push(post);
-    this.#store.save();
     return post;
   }
 
@@ -249,13 +298,15 @@ export class WorkflowBridge {
     ) {
       throw new BridgeError(`invalid post status filter: ${filter.status}`);
     }
-    return this.#store.state.posts
-      .filter(
-        (p) =>
-          (filter.status === undefined || p.status === filter.status) &&
-          (filter.platform === undefined || p.platform === filter.platform),
-      )
-      .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+    return structuredClone(
+      this.#store.state.posts
+        .filter(
+          (p) =>
+            (filter.status === undefined || p.status === filter.status) &&
+            (filter.platform === undefined || p.platform === filter.platform),
+        )
+        .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt)),
+    );
   }
 
   /** 到点待发的帖子（scheduled 且 scheduledAt <= at），按时间升序。 */
@@ -266,6 +317,10 @@ export class WorkflowBridge {
   }
 
   markPosted(id: string, url?: string): ScheduledPost {
+    return this.#transact(() => this.#markPosted(id, url));
+  }
+
+  #markPosted(id: string, url?: string): ScheduledPost {
     const post = this.#getPost(id);
     if (post.status !== "scheduled") {
       throw new BridgeError(`post ${id} is ${post.status}, not scheduled`, 409);
@@ -287,17 +342,19 @@ export class WorkflowBridge {
     post.status = "posted";
     post.postedAt = now();
     post.url = safeUrl;
-    this.#store.save();
     return post;
   }
 
   cancelPost(id: string): ScheduledPost {
+    return this.#transact(() => this.#cancelPost(id));
+  }
+
+  #cancelPost(id: string): ScheduledPost {
     const post = this.#getPost(id);
     if (post.status !== "scheduled") {
       throw new BridgeError(`only scheduled posts can be cancelled, post is ${post.status}`, 409);
     }
     post.status = "cancelled";
-    this.#store.save();
     return post;
   }
 
@@ -314,6 +371,10 @@ export class WorkflowBridge {
    * worker 进程死了任务不至于永远卡住。返回回收数量。
    */
   reclaimStaleRunning(maxAgeMs: number, at: Date = new Date()): number {
+    return this.#transact(() => this.#reclaimStaleRunning(maxAgeMs, at));
+  }
+
+  #reclaimStaleRunning(maxAgeMs: number, at: Date = new Date()): number {
     if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
       throw new BridgeError(`field "maxAgeMs" must be a positive finite number`);
     }
@@ -327,7 +388,6 @@ export class WorkflowBridge {
       task.claimedBy = null;
       reclaimed += 1;
     }
-    if (reclaimed > 0) this.#store.save();
     return reclaimed;
   }
 
@@ -338,6 +398,10 @@ export class WorkflowBridge {
    * queued/running 任务、未 ack 事件、scheduled 帖子永不删。默认保留 30 天。
    */
   pruneExpired(options: { retentionMs?: number; at?: Date } = {}): PruneResult {
+    return this.#transact(() => this.#pruneExpired(options));
+  }
+
+  #pruneExpired(options: { retentionMs?: number; at?: Date } = {}): PruneResult {
     const retentionMs = options.retentionMs ?? 30 * 24 * 60 * 60 * 1000;
     if (!Number.isFinite(retentionMs) || retentionMs < 0) {
       throw new BridgeError(`field "retentionMs" must be a non-negative finite number`);
@@ -369,7 +433,6 @@ export class WorkflowBridge {
       guardEvents: before.guardEvents - state.guardEvents.length,
       posts: before.posts - state.posts.length,
     };
-    if (result.tasks + result.guardEvents + result.posts > 0) this.#store.save();
     return result;
   }
 

@@ -322,3 +322,35 @@ test("store: entry-level corruption fails clearly instead of NaN stats / silent 
     assert.throws(() => new WorkflowBridge(file), pattern, name);
   }
 });
+
+test("returned objects are clones: mutating them does not pollute stored state", () => {
+  const bridge = new WorkflowBridge(null);
+  const task = bridge.enqueueTask({ kind: "k", title: "one", payload: { n: 1 } });
+  task.status = "done";
+  task.title = "hacked";
+  (task.payload as { n: number }).n = 99;
+  const stored = bridge.getTask(task.id);
+  assert.equal(stored.status, "queued");
+  assert.equal(stored.title, "one");
+  assert.equal((stored.payload as { n: number }).n, 1);
+  bridge.listTasks()[0]!.status = "failed";
+  assert.equal(bridge.getTask(task.id).status, "queued");
+  const post = bridge.schedulePost({ platform: "x", text: "hi", scheduledAt: "2026-01-01T00:00:00Z" });
+  post.status = "posted";
+  assert.equal(bridge.listPosts()[0]!.status, "scheduled");
+});
+
+test("save failure rolls back in-memory state instead of diverging from disk", async () => {
+  const { rmSync, writeFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "workflow-bridge-"));
+  const sub = join(dir, "sub");
+  const bridge = new WorkflowBridge(join(sub, "state.json"));
+  const first = bridge.enqueueTask({ kind: "k", title: "one" });
+  // 目录被普通文件占住后 save 必失败：变更不能留在内存里
+  rmSync(sub, { recursive: true, force: true });
+  writeFileSync(sub, "occupied");
+  assert.throws(() => bridge.enqueueTask({ kind: "k", title: "two" }));
+  assert.deepEqual(bridge.listTasks().map((t) => t.title), ["one"]);
+  assert.throws(() => bridge.claimTask(first.id, "w1"));
+  assert.equal(bridge.getTask(first.id).status, "queued");
+});
