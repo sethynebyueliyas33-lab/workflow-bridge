@@ -1,7 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import type { BridgeState } from "./types.ts";
+
+/** 状态文件上限：超限多半是写坏/被塞爆，启动时明确报错，不整文件读进内存。 */
+export const MAX_STATE_BYTES = 64 * 1024 * 1024;
 
 export function emptyState(): BridgeState {
   return { tasks: [], guardEvents: [], posts: [] };
@@ -15,6 +18,11 @@ export class JsonStore {
   constructor(path: string | null) {
     this.#path = path;
     if (path && existsSync(path)) {
+      if (statSync(path).size > MAX_STATE_BYTES) {
+        throw new Error(
+          `workflow-bridge state file exceeds ${MAX_STATE_BYTES} bytes: ${path}`,
+        );
+      }
       let parsed: Partial<BridgeState>;
       try {
         parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<BridgeState>;

@@ -298,6 +298,12 @@ test("store: corrupt or misshapen state file fails clearly, save is 0600", async
   const nullEntry = join(dir, "null-entry.json");
   writeFileSync(nullEntry, JSON.stringify({ tasks: [null] }), "utf8");
   assert.throws(() => new WorkflowBridge(nullEntry), /"tasks" must contain only objects/);
+  // 超限状态文件：稀疏文件造 >64MiB，不整读进内存就明确报错
+  const { truncateSync } = await import("node:fs");
+  const huge = join(dir, "huge.json");
+  writeFileSync(huge, "{}", "utf8");
+  truncateSync(huge, 64 * 1024 * 1024 + 1);
+  assert.throws(() => new WorkflowBridge(huge), /exceeds 67108864 bytes/);
   const good = join(dir, "good.json");
   new WorkflowBridge(good).enqueueTask({ kind: "demo", title: "t" });
   assert.equal(statSync(good).mode & 0o777, 0o600);
