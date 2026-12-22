@@ -61,10 +61,13 @@ const STRING_PATTERNS: [RegExp, string][] = [
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[redacted]"],
   [/\b[A-Fa-f0-9]{40,}\b/g, "[redacted]"],
   // key=value / key: value 形态（含 URL 查询参数 ?token=xxx&mfa_code=yyy；
-  // 键须跟在分隔符后，author=ann / monkey=see 不误伤；值不吃 [redacted]
+  // 键须跟在分隔符后，author=ann / monkey=see 不误伤；键可带至多三段前缀
+  // （aws_secret_access_key / gcp_service_account_key / db_password，旧版只认
+  // 分隔符后紧跟词干、多段凭证名整串漏过）；裸 code 不进前缀分支，
+  // status_code=200 这类无害字段不误伤；值不吃 [redacted]
   // 也不吃 Bearer/Basic 方案词，免得把已打码的 Authorization 头再啃一口）
   [
-    /((?:^|[\s?&#;,{("'=:/])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|password|passwd|passcode|passphrase|pwd|pin|auth|authorization|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscription|code|key)["']?\s*[:=]\s*["']?(?!Bearer\s|Basic\s))[^\s"',}&<>\[\]]+/gi,
+    /((?:^|[\s?&#;,{("'=:/])(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|password|passwd|passcode|passphrase|pwd|pin|auth|oauth|authorization|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscription|key)|code)["']?\s*[:=]\s*["']?(?!Bearer\s|Basic\s))[^\s"',}&<>\[\]]+/gi,
     "$1[redacted]",
   ],
 ];

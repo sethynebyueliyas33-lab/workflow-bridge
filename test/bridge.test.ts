@@ -199,6 +199,22 @@ test("redact tokenizes keys: mfa_code/csrf/signature/otp/pin caught, lookalikes 
   assert.equal(redactString(`leaked ${jwt} end`), "leaked [redacted] end");
 });
 
+test("redactString masks multi-segment prefixed credential assignments", async () => {
+  const { redactString } = await import("../src/redact.ts");
+  assert.equal(
+    redactString("note=aws_secret_access_key=abc123value"),
+    "note=aws_secret_access_key=[redacted]",
+  );
+  assert.equal(
+    redactString("gcp_service_account_key=abc123value db_password=hunter2value oauth=abc123value"),
+    "gcp_service_account_key=[redacted] db_password=[redacted] oauth=[redacted]",
+  );
+  assert.equal(
+    redactString("author=ann monkey=see status_code=200 file_name=report token_count=5"),
+    "author=ann monkey=see status_code=200 file_name=report token_count=5",
+  );
+});
+
 test("redact keeps __proto__ as own data property, prototype untouched", async () => {
   const { redact } = await import("../src/redact.ts");
   const payload = JSON.parse(
