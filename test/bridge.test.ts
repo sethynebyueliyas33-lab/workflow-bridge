@@ -174,6 +174,31 @@ test("redact masks other credential prefixes and nested structures", async () =>
   );
 });
 
+test("redact tokenizes keys: mfa_code/csrf/signature/otp/pin caught, lookalikes kept", async () => {
+  const { redact, redactString } = await import("../src/redact.ts");
+  assert.deepEqual(
+    redact({
+      mfa_code: "123456", verification_code: "654321", csrf: "abc",
+      signature: "sig", otp: "111", pin: "2222", signing_key: "k",
+      author: "ann", monkey: "see", status_code: 200, keyboard: "us",
+    }),
+    {
+      mfa_code: "[redacted]", verification_code: "[redacted]", csrf: "[redacted]",
+      signature: "[redacted]", otp: "[redacted]", pin: "[redacted]",
+      signing_key: "[redacted]",
+      author: "ann", monkey: "see", status_code: 200, keyboard: "us",
+    },
+  );
+  assert.equal(
+    redactString("mfa_code=123456 csrf=abc123 author=ann monkey=see"),
+    "mfa_code=[redacted] csrf=[redacted] author=ann monkey=see",
+  );
+  // Stripe 形态下划线分隔，通用 sk- 前缀抓不到（拼接假值避 CI 密钥扫描）
+  assert.equal(redactString("leaked " + "sk_live_" + "A".repeat(16) + " end"), "leaked [redacted] end");
+  const jwt = "eyJ" + "A".repeat(12) + "." + "B".repeat(12) + "." + "C".repeat(12);
+  assert.equal(redactString(`leaked ${jwt} end`), "leaked [redacted] end");
+});
+
 test("redact keeps __proto__ as own data property, prototype untouched", async () => {
   const { redact } = await import("../src/redact.ts");
   const payload = JSON.parse(

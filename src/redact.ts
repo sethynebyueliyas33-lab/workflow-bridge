@@ -1,24 +1,72 @@
 /** 入库前脱敏：疑似密钥字段一律打码，字符串里夹带的密钥形态也打码，防止误投递把凭证落盘进队列或进日志。 */
 
-const SENSITIVE_KEY =
-  /(key|token|secret|password|passwd|auth|credential|cookie|session|private|subscription|subscribe)/i;
+/**
+ * 敏感字段判定按词元切分，不做裸子串匹配：旧版 /(key|auth|...)/ 会把
+ * author（带 auth）、monkey（带 key）误打码丢数据，却漏掉 mfa_code /
+ * csrf / signature / otp / pin 这类真凭证字段。切分后 signing_key、
+ * clientSecret、mfa_code 命中，author / monkey / keyboard / status_code
+ * 这类无害字段原样保留（code 只在与 mfa/verification/reset 等搭配或
+ * 单独成字段时才算凭证，status_code 不是）。
+ */
+const SENSITIVE_TOKENS = new Set([
+  "key", "token", "secret", "password", "passwd", "passcode", "passphrase",
+  "pwd", "auth", "oauth", "authorization", "cookie", "session",
+  "credential", "credentials", "private", "subscription", "subscribe",
+  "signature", "csrf", "xsrf", "otp", "totp", "pin", "jwt", "bearer",
+  "apikey", "privatekey",
+]);
+const CODE_QUALIFIERS = new Set([
+  "mfa", "verification", "reset", "login", "confirm", "auth", "otp", "totp",
+]);
+
+function isSensitiveKey(key: string): boolean {
+  const tokens = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (tokens.some((t) => SENSITIVE_TOKENS.has(t))) return true;
+  if (tokens.length === 1 && tokens[0] === "code") return true;
+  if (tokens.includes("code") && tokens.some((t) => CODE_QUALIFIERS.has(t))) return true;
+  // 连写无分隔的 clientsecret / accesstoken / verificationcode 等
+  const normalized = key.toLowerCase().replace(/[-_.]/g, "");
+  return [
+    "token", "secret", "password", "passwd", "apikey", "authorization",
+    "cookie", "session", "credential", "signature", "passcode",
+    "subscription", "csrf", "xsrf", "verificationcode", "mfacode",
+  ].some((stem) => normalized.includes(stem));
+}
 
 const STRING_PATTERNS: [RegExp, string][] = [
-  // Authorization 头形态
+  // Authorization 头形态（Bearer / Basic，Basic 只认带数字或 +/= 的 base64，
+  // 免得误伤 "Basic understanding" 这类普通文本）
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g, "Bearer [redacted]"],
+  [/\bBasic\s+(?=[A-Za-z0-9+/=_-]*[0-9+/=])[A-Za-z0-9+/=_-]{8,}/g, "Basic [redacted]"],
   // 常见密钥前缀形态（OpenAI 式 sk-、GitHub token、AWS access key、Slack token）
   [/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]"],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[redacted]"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[redacted]"],
   [/\bAKIA[A-Z0-9]{16}\b/g, "[redacted]"],
   [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[redacted]"],
-  // key=value / key: value 形态
+  // 下划线/点分隔、通用前缀抓不到的形态：Stripe、Google API key / OAuth、
+  // SendGrid、Telegram bot、GitLab、npm、JWT、长 hex
+  [/\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}\b/g, "[redacted]"],
+  [/\bAIza[A-Za-z0-9_-]{20,}\b/g, "[redacted]"],
+  [/\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g, "[redacted]"],
+  [/\bya29\.[A-Za-z0-9_-]{10,}/g, "[redacted]"],
+  [/\b\d{8,10}:AA[A-Za-z0-9_-]{30,}\b/g, "[redacted]"],
+  [/\bglpat-[A-Za-z0-9_-]{15,}\b/g, "[redacted]"],
+  [/\bnpm_[A-Za-z0-9]{20,}\b/g, "[redacted]"],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[redacted]"],
+  [/\b[A-Fa-f0-9]{40,}\b/g, "[redacted]"],
+  // key=value / key: value 形态（含 URL 查询参数 ?token=xxx&mfa_code=yyy；
+  // 键须跟在分隔符后，author=ann / monkey=see 不误伤；值不吃 [redacted]
+  // 也不吃 Bearer/Basic 方案词，免得把已打码的 Authorization 头再啃一口）
   [
-    /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|auth|cookie|session)(\s*[:=]\s*)"?[^\s"',}&]+/gi,
-    "$1$2[redacted]",
+    /((?:^|[\s?&#;,{("'=:/])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|password|passwd|passcode|passphrase|pwd|pin|auth|authorization|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscription|code|key)["']?\s*[:=]\s*["']?(?!Bearer\s|Basic\s))[^\s"',}&<>\[\]]+/gi,
+    "$1[redacted]",
   ],
-  // URL 查询参数形态 ?token=xxx&key=yyy
-  [/([?&](?:api[_-]?key|access[_-]?token|token|secret|password|auth|session)=)[^&\s]+/gi, "$1[redacted]"],
 ];
 
 /** 脱敏自由文本（标题/摘要/错误消息/日志）：只打码明确的密钥形态，普通文本原样保留。 */
@@ -47,7 +95,7 @@ function redactValue(value: unknown, depth: number): unknown {
       // defineProperty 而非 out[k]=：__proto__ 键直接赋值会改掉 out 的原型、
       // 且该键从 JSON 落盘里静默消失；定义成自有数据属性后原样保留、原型不动。
       Object.defineProperty(out, k, {
-        value: SENSITIVE_KEY.test(k) ? "[redacted]" : redactValue(v, depth + 1),
+        value: isSensitiveKey(k) ? "[redacted]" : redactValue(v, depth + 1),
         enumerable: true,
         writable: true,
         configurable: true,
