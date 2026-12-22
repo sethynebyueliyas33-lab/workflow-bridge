@@ -29,6 +29,57 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): AssistantCo
 }
 type FetchFn = typeof fetch;
 
+/**
+ * 上游响应体上限：超时只 bound 时间不 bound 内存，恶意/故障上游
+ * 可以在超时内灌进几百 MB 把进程撑爆。流式读、超限即取消。
+ * 聊天/搜索 JSON 给 2MiB，生图可能带 b64 给 16MiB，错误体只要
+ * 前 64KiB 够脱敏截断展示。
+ */
+export const MAX_CHAT_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const MAX_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
+
+async function readTextCapped(res: Response, limit: number): Promise<string> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new Error(`upstream response too large (limit ${limit} bytes)`);
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).length > limit) {
+      throw new Error(`upstream response too large (limit ${limit} bytes)`);
+    }
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error(`upstream response too large (limit ${limit} bytes)`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJsonCapped<T>(res: Response, limit: number): Promise<T> {
+  return JSON.parse(await readTextCapped(res, limit)) as T;
+}
+
+async function errorSnippet(res: Response): Promise<string> {
+  try {
+    return redactString((await readTextCapped(res, MAX_ERROR_RESPONSE_BYTES)).slice(0, 200));
+  } catch {
+    return "(error body unreadable or too large)";
+  }
+}
+
 export async function chatReply(cfg: AssistantConfig, messages: { role: string; content: string }[], fetchFn: FetchFn = fetch): Promise<string> {
   if (!cfg.apiKey) throw new Error("没配 ASSISTANT_API_KEY：在 .env 里填你自己的模型密钥（BYOK）");
   const res = await fetchFn(`${cfg.apiUrl.replace(/\/$/, "")}/chat/completions`, {
@@ -37,8 +88,8 @@ export async function chatReply(cfg: AssistantConfig, messages: { role: string; 
     body: JSON.stringify({ model: cfg.model, messages }),
     signal: AbortSignal.timeout(60_000),
   });
-  if (!res.ok) throw new Error(`模型接口 ${res.status}: ${redactString((await res.text()).slice(0, 200))}`);
-  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  if (!res.ok) throw new Error(`模型接口 ${res.status}: ${await errorSnippet(res)}`);
+  const data = await readJsonCapped<{ choices?: { message?: { content?: string } }[] }>(res, MAX_CHAT_RESPONSE_BYTES);
   const text = data.choices?.[0]?.message?.content;
   if (!text) throw new Error("模型接口没返回内容");
   return text;
@@ -47,8 +98,8 @@ export async function chatReply(cfg: AssistantConfig, messages: { role: string; 
 export async function searchWeb(cfg: AssistantConfig, query: string, fetchFn: FetchFn = fetch): Promise<unknown> {
   if (!cfg.searchUrl) throw new Error("没配 SEARCH_API_URL：在 .env 里填你的搜索接口（GET ?q= 返回 JSON）");
   const res = await fetchFn(`${cfg.searchUrl}${cfg.searchUrl.includes("?") ? "&" : "?"}q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(15_000) });
-  if (!res.ok) throw new Error(`搜索接口 ${res.status}`);
-  return res.json();
+  if (!res.ok) { await res.body?.cancel().catch(() => undefined); throw new Error(`搜索接口 ${res.status}`); }
+  return readJsonCapped(res, MAX_CHAT_RESPONSE_BYTES);
 }
 
 export async function generateImage(cfg: AssistantConfig, prompt: string, fetchFn: FetchFn = fetch): Promise<string> {
@@ -59,8 +110,8 @@ export async function generateImage(cfg: AssistantConfig, prompt: string, fetchF
     body: JSON.stringify({ prompt, n: 1 }),
     signal: AbortSignal.timeout(120_000),
   });
-  if (!res.ok) throw new Error(`生图接口 ${res.status}: ${redactString((await res.text()).slice(0, 200))}`);
-  const data = (await res.json()) as { data?: { url?: string; b64_json?: string }[] };
+  if (!res.ok) throw new Error(`生图接口 ${res.status}: ${await errorSnippet(res)}`);
+  const data = await readJsonCapped<{ data?: { url?: string; b64_json?: string }[] }>(res, MAX_IMAGE_RESPONSE_BYTES);
   const url = data.data?.[0]?.url;
   if (!url) throw new Error("生图接口没返回 url");
   return url;
@@ -111,5 +162,6 @@ export async function sendViaGateway(cfg: AssistantConfig, to: string, text: str
     body: JSON.stringify({ to, text }),
     signal: AbortSignal.timeout(15_000),
   });
+  await res.body?.cancel().catch(() => undefined);
   if (!res.ok) throw new Error(`微信网关 ${res.status}`);
 }

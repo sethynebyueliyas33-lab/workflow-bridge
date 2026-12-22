@@ -41,7 +41,7 @@ Windows 用 `powershell -ExecutionPolicy Bypass -File install.ps1`。
 
 ```bash
 
-# 跑测试（36 个用例：任务全生命周期 / 守护事件 / 预排队列 / REST / CLI 端到端 / 限流 / 脱敏 / 清理回收 / 输入校验 / 安全头）
+# 跑测试（37 个用例：任务全生命周期 / 守护事件 / 预排队列 / REST / CLI 端到端 / 限流 / 脱敏 / 清理回收 / 输入校验 / 安全头）
 npm test
 
 # 投递一个任务

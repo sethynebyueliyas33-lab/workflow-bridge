@@ -60,3 +60,17 @@ test("上游错误脱敏 + 整理文件不覆盖", async () => {
   assert.equal(readFileSync(join(dir, "txt", "a.txt"), "utf8"), "old");
   assert.equal(readFileSync(join(dir, "txt", "a-1.txt"), "utf8"), "new");
 });
+
+test("上游响应体超限拒绝，不整包读进内存", async () => {
+  const cfg = configFromEnv({ ASSISTANT_API_KEY: "k", SEARCH_API_URL: "https://example.com/search" });
+  const huge = "x".repeat(2 * 1024 * 1024 + 1);
+  const fakeHuge = async () => new Response(huge, { status: 200 });
+  await assert.rejects(() => chatReply(cfg, [{ role: "user", content: "hi" }], fakeHuge as never), /too large/);
+  await assert.rejects(() => searchWeb(cfg, "x", fakeHuge as never), /too large/);
+  // 错误体超限也不整包读：报错仍带状态码、内容不外泄
+  const fakeHugeErr = async () => new Response(huge, { status: 502 });
+  await assert.rejects(
+    () => chatReply(cfg, [{ role: "user", content: "hi" }], fakeHugeErr as never),
+    (e: Error) => /502/.test(e.message) && e.message.length < 300,
+  );
+});
