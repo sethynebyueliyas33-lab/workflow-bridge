@@ -146,7 +146,7 @@ docs/               工作流对接说明 + API 路由表
 ## 开发
 
 ```bash
-npm install        # 只装 typescript + @types/node（类型检查/构建用）
+npm ci             # 只装 typescript + @types/node（类型检查/构建用，版本由 package-lock.json 锁定）
 npm run typecheck
 npm run build      # 输出 dist/（含 .d.ts）
 npm test
