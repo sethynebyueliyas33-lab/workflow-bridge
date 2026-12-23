@@ -10,7 +10,7 @@
  */
 const SENSITIVE_TOKENS = new Set([
   "key", "token", "secret", "password", "passwd", "passcode", "passphrase",
-  "pwd", "auth", "oauth", "authorization", "cookie", "session",
+  "pwd", "mnemonic", "auth", "oauth", "authorization", "cookie", "session",
   "credential", "credentials", "private", "subscription", "subscribe",
   "signature", "csrf", "xsrf", "otp", "totp", "pin", "jwt", "bearer",
   "apikey", "privatekey",
@@ -27,6 +27,11 @@ function isSensitiveKey(key: string): boolean {
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
   if (tokens.some((t) => SENSITIVE_TOKENS.has(t))) return true;
+  // pass 只在作末词元时是凭证（db_pass / user_pass / 裸 pass）；
+  // pass_rate / passengers 这类无害字段不打码
+  if (tokens[tokens.length - 1] === "pass") return true;
+  // seed_phrase / recovery_phrase 是钱包凭证；单独的 seed（随机种子）无害不打码
+  if (tokens.includes("phrase") && tokens.some((t) => t === "seed" || t === "recovery")) return true;
   if (tokens.length === 1 && tokens[0] === "code") return true;
   if (tokens.includes("code") && tokens.some((t) => CODE_QUALIFIERS.has(t))) return true;
   // 连写无分隔的 clientsecret / accesstoken / verificationcode 等
@@ -35,6 +40,7 @@ function isSensitiveKey(key: string): boolean {
     "token", "secret", "password", "passwd", "apikey", "authorization",
     "cookie", "session", "credential", "signature", "passcode",
     "subscription", "csrf", "xsrf", "verificationcode", "mfacode",
+    "passphrase", "seedphrase", "recoveryphrase", "mnemonic",
   ].some((stem) => normalized.includes(stem));
 }
 
@@ -68,7 +74,7 @@ const STRING_PATTERNS: [RegExp, string][] = [
   // （%3F/%26/%3B/%3D/%3A，双重编码嵌套 URL 里 token%3D... 原样漏过）；值不吃 [redacted]
   // 也不吃 Bearer/Basic 方案词，免得把已打码的 Authorization 头再啃一口）
   [
-    /((?:^|[\s?&#;,{("'=:/]|%3[fd]|%26|%3b)(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|password|passwd|passcode|passphrase|pwd|pin|auth|oauth|authorization|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscription|key)|code)["']?\s*(?:[:=]|%3[da])\s*["']?(?!Bearer\s|Basic\s))[^\s"',}&<>\[\]]+/gi,
+    /((?:^|[\s?&#;,{("'=:/]|%3[fd]|%26|%3b)(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|password|passwd|passcode|passphrase|pass|pwd|pin|(?:seed|recovery)[_-]?phrase|mnemonic|auth|oauth|authorization|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscription|key)|code)["']?\s*(?:[:=]|%3[da])\s*["']?(?!Bearer\s|Basic\s))[^\s"',}&<>\[\]]+/gi,
     "$1[redacted]",
   ],
 ];

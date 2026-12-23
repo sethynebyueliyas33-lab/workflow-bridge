@@ -215,6 +215,26 @@ test("redactString masks multi-segment prefixed credential assignments", async (
   );
 });
 
+test("redact catches db_pass / seed_phrase / mnemonic, keeps random_seed and passengers", async () => {
+  const { redact, redactString } = await import("../src/redact.ts");
+  assert.deepEqual(
+    redact({
+      db_pass: "hunter2", seed_phrase: "alpha bravo", recovery_phrase: "charlie delta",
+      mnemonic: "echo foxtrot", dbpassphrase: "hunter2",
+      random_seed: 42, passengers: 2, pass_rate: "90%",
+    }),
+    {
+      db_pass: "[redacted]", seed_phrase: "[redacted]", recovery_phrase: "[redacted]",
+      mnemonic: "[redacted]", dbpassphrase: "[redacted]",
+      random_seed: 42, passengers: 2, pass_rate: "90%",
+    },
+  );
+  assert.equal(
+    redactString("db_pass=hunter2 seed_phrase=alpha mnemonic=echo passengers=2 random_seed=42"),
+    "db_pass=[redacted] seed_phrase=[redacted] mnemonic=[redacted] passengers=2 random_seed=42",
+  );
+});
+
 test("redact keeps __proto__ as own data property, prototype untouched", async () => {
   const { redact } = await import("../src/redact.ts");
   const payload = JSON.parse(
