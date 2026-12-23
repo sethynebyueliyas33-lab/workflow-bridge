@@ -64,10 +64,11 @@ const STRING_PATTERNS: [RegExp, string][] = [
   // 键须跟在分隔符后，author=ann / monkey=see 不误伤；键可带至多三段前缀
   // （aws_secret_access_key / gcp_service_account_key / db_password，旧版只认
   // 分隔符后紧跟词干、多段凭证名整串漏过）；裸 code 不进前缀分支，
-  // status_code=200 这类无害字段不误伤；值不吃 [redacted]
+  // status_code=200 这类无害字段不误伤；分隔符可为百分号编码形态
+  // （%3F/%26/%3B/%3D/%3A，双重编码嵌套 URL 里 token%3D... 原样漏过）；值不吃 [redacted]
   // 也不吃 Bearer/Basic 方案词，免得把已打码的 Authorization 头再啃一口）
   [
-    /((?:^|[\s?&#;,{("'=:/])(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|password|passwd|passcode|passphrase|pwd|pin|auth|oauth|authorization|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscription|key)|code)["']?\s*[:=]\s*["']?(?!Bearer\s|Basic\s))[^\s"',}&<>\[\]]+/gi,
+    /((?:^|[\s?&#;,{("'=:/]|%3[fd]|%26|%3b)(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|password|passwd|passcode|passphrase|pwd|pin|auth|oauth|authorization|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscription|key)|code)["']?\s*(?:[:=]|%3[da])\s*["']?(?!Bearer\s|Basic\s))[^\s"',}&<>\[\]]+/gi,
     "$1[redacted]",
   ],
 ];

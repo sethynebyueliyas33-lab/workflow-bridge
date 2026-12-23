@@ -401,3 +401,12 @@ test("save failure rolls back in-memory state instead of diverging from disk", a
   assert.throws(() => bridge.claimTask(first.id, "w1"));
   assert.equal(bridge.getTask(first.id).status, "queued");
 });
+
+test("redactString masks percent-encoded credential assignments", async () => {
+  const { redactString } = await import("../src/redact.ts");
+  assert.equal(
+    redactString("redirect=/cb%3Ftoken%3Dhunter2value note=password%3Ahunter2value x=1%26secret%3Dabc123value y=2%3Bapi_key%3Dabc123value"),
+    "redirect=/cb%3Ftoken%3D[redacted] note=password%3A[redacted] x=1%26secret%3D[redacted] y=2%3Bapi_key%3D[redacted]",
+  );
+  assert.equal(redactString("status_code=200 author=ann"), "status_code=200 author=ann");
+});
