@@ -430,3 +430,11 @@ test("redactString masks percent-encoded credential assignments", async () => {
   );
   assert.equal(redactString("status_code=200 author=ann"), "status_code=200 author=ann");
 });
+
+test("redactString masks pass_word/pass_phrase assignments, stops value at semicolon", async () => {
+  const { redactString } = await import("../src/redact.ts");
+  assert.equal(
+    redactString("pass_word=hunter2value pass-phrase=alpha db_pass_word=hunter2value token=abc123value;courseId=10 pass_rate=90"),
+    "pass_word=[redacted] pass-phrase=[redacted] db_pass_word=[redacted] token=[redacted];courseId=10 pass_rate=90",
+  );
+});
