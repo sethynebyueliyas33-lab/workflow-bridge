@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { WorkflowBridge } from "../src/bridge.ts";
-import { createBridgeServer, RateLimiter } from "../src/server.ts";
+import { createBridgeServer, parseEnvInteger, RateLimiter } from "../src/server.ts";
 
 async function withServer(
   token: string | undefined,
@@ -244,4 +244,15 @@ test("rate limiter table is hard-capped: flood of new IPs fails closed, known IP
     () => createBridgeServer(new WorkflowBridge(null), { rateLimitMaxEntries: 0 }),
     /invalid rateLimitMaxEntries/,
   );
+});
+
+test("parseEnvInteger: blank means fallback, hex/exponent rejected", () => {
+  assert.equal(parseEnvInteger("BRIDGE_PORT", undefined, 8787), 8787);
+  assert.equal(parseEnvInteger("BRIDGE_PORT", "", 8787), 8787);
+  assert.equal(parseEnvInteger("BRIDGE_RATE_LIMIT_MAX", "  ", 300), 300);
+  assert.equal(parseEnvInteger("BRIDGE_RATE_LIMIT_MAX", "0", 300), 0);
+  assert.equal(parseEnvInteger("BRIDGE_PORT", " 8790 ", 8787), 8790);
+  assert.throws(() => parseEnvInteger("BRIDGE_PORT", "0x2253", 8787), /invalid BRIDGE_PORT/);
+  assert.throws(() => parseEnvInteger("BRIDGE_PORT", "8.787e3", 8787), /invalid BRIDGE_PORT/);
+  assert.throws(() => parseEnvInteger("BRIDGE_PORT", "-1", 8787), /invalid BRIDGE_PORT/);
 });

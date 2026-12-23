@@ -119,6 +119,22 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   return parsed as Record<string, unknown>;
 }
 
+/**
+ * Strict integer env parsing: unset/blank means the fallback, anything
+ * else must be plain decimal digits. Number("") is 0, which would
+ * silently disable the rate limit (BRIDGE_RATE_LIMIT_MAX="") or bind
+ * an ephemeral port (BRIDGE_PORT=""); Number() also accepts hex and
+ * exponent spellings no operator meant to write.
+ */
+export function parseEnvInteger(name: string, raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const trimmed = raw.trim();
+  if (!/^[0-9]+$/.test(trimmed)) {
+    throw new BridgeError(`invalid ${name}: expected decimal digits`);
+  }
+  return Number(trimmed);
+}
+
 /** Bearer token 恒时比较，防时序侧信道逐字猜 token。 */
 function authorized(header: string | undefined, token: string): boolean {
   const expected = Buffer.from(`Bearer ${token}`);
@@ -130,7 +146,7 @@ function authorized(header: string | undefined, token: string): boolean {
 export function createBridgeServer(bridge: WorkflowBridge, options: ServerOptions = {}): Server {
   const token = options.token ?? process.env["BRIDGE_TOKEN"] ?? "";
   const rateLimitMax =
-    options.rateLimitMax ?? Number(process.env["BRIDGE_RATE_LIMIT_MAX"] ?? 300);
+    options.rateLimitMax ?? parseEnvInteger("BRIDGE_RATE_LIMIT_MAX", process.env["BRIDGE_RATE_LIMIT_MAX"], 300);
   const rateLimitWindowMs = options.rateLimitWindowMs ?? 60_000;
   if (!Number.isInteger(rateLimitMax) || rateLimitMax < 0) {
     throw new BridgeError(`invalid rateLimitMax: ${rateLimitMax}`);
@@ -286,7 +302,7 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
 
 export function listen(bridge: WorkflowBridge, options: ServerOptions = {}): Promise<Server> {
   const host = options.host ?? process.env["BRIDGE_HOST"] ?? "127.0.0.1";
-  const port = options.port ?? Number(process.env["BRIDGE_PORT"] ?? 8787);
+  const port = options.port ?? parseEnvInteger("BRIDGE_PORT", process.env["BRIDGE_PORT"], 8787);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new BridgeError(`invalid port: ${port}`);
   }
