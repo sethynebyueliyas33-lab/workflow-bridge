@@ -285,6 +285,25 @@ test("prune/reclaim reject non-finite parameters", () => {
   assert.equal(bridge.getTask(queued.id).status, "queued");
 });
 
+test("prune/reclaim/due reject an invalid at Date instead of acting on NaN", () => {
+  const bridge = new WorkflowBridge(null);
+  const running = bridge.enqueueTask({ kind: "demo", title: "running" });
+  bridge.claimTask(running.id, "w");
+  const posted = bridge.schedulePost({
+    platform: "x",
+    text: "old",
+    scheduledAt: new Date(Date.now() - 1000).toISOString(),
+  });
+  bridge.markPosted(posted.id);
+  const bad = new Date(Number.NaN);
+  // NaN 截止线曾让 prune 删光终态、reclaim 无条件回收、due 静默为空
+  assert.throws(() => bridge.pruneExpired({ at: bad }), BridgeError);
+  assert.throws(() => bridge.reclaimStaleRunning(60_000, bad), BridgeError);
+  assert.throws(() => bridge.duePosts(bad), BridgeError);
+  assert.equal(bridge.getTask(running.id).status, "running");
+  assert.equal(bridge.listPosts().length, 1);
+});
+
 test("input validation: bad shapes rejected, state untouched", async () => {
   const bridge = new WorkflowBridge(null);
   assert.throws(

@@ -53,6 +53,20 @@ function requireInput<T extends object>(input: T, what: string): T {
 
 const now = (): string => new Date().toISOString();
 
+/**
+ * 时间参数必须是有效 Date：new Date(NaN) 的 getTime() 是 NaN，
+ * 与它比较恒为假——prune 会把终态数据全删、reclaim 会把所有
+ * running 任务无条件退回 queued、due 会静默返回空。宁可明确
+ * 报错，也不带 NaN 截止线执行清理/回收。
+ */
+function requireValidAt(at: Date): number {
+  const ms = at instanceof Date ? at.getTime() : Number.NaN;
+  if (!Number.isFinite(ms)) {
+    throw new BridgeError(`field "at" must be a valid Date`);
+  }
+  return ms;
+}
+
 export interface PruneResult {
   tasks: number;
   guardEvents: number;
@@ -311,8 +325,9 @@ export class WorkflowBridge {
 
   /** 到点待发的帖子（scheduled 且 scheduledAt <= at），按时间升序。 */
   duePosts(at: Date = new Date()): ScheduledPost[] {
+    const atMs = requireValidAt(at);
     return this.listPosts({ status: "scheduled" }).filter(
-      (p) => Date.parse(p.scheduledAt) <= at.getTime(),
+      (p) => Date.parse(p.scheduledAt) <= atMs,
     );
   }
 
@@ -378,7 +393,7 @@ export class WorkflowBridge {
     if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
       throw new BridgeError(`field "maxAgeMs" must be a positive finite number`);
     }
-    const cutoff = at.getTime() - maxAgeMs;
+    const cutoff = requireValidAt(at) - maxAgeMs;
     let reclaimed = 0;
     for (const task of this.#store.state.tasks) {
       if (task.status !== "running" || task.claimedAt === null) continue;
@@ -406,7 +421,7 @@ export class WorkflowBridge {
     if (!Number.isFinite(retentionMs) || retentionMs < 0) {
       throw new BridgeError(`field "retentionMs" must be a non-negative finite number`);
     }
-    const cutoff = (options.at ?? new Date()).getTime() - retentionMs;
+    const cutoff = requireValidAt(options.at ?? new Date()) - retentionMs;
     const state = this.#store.state;
     const before = {
       tasks: state.tasks.length,
