@@ -352,6 +352,14 @@ test("input validation: bad shapes rejected, state untouched", async () => {
   assert.equal(bridge.listPosts({ status: "scheduled" }).length, 1);
   const posted = bridge.markPosted(post.id, "https://example.com/p/1?token=supersecretvalue");
   assert.ok(!posted.url?.includes("supersecretvalue"));
+  // userinfo 密码 redactString 抓不到：回填链接入库前整段剥掉
+  const post2 = bridge.schedulePost({
+    platform: "x",
+    text: "t2",
+    scheduledAt: new Date().toISOString(),
+  });
+  const posted2 = bridge.markPosted(post2.id, "https://user:hunter2value@example.com/p/2");
+  assert.equal(posted2.url, "https://example.com/p/2");
 
   const { Dedupe } = await import("../src/assistant.ts");
   const dedupe = new Dedupe();

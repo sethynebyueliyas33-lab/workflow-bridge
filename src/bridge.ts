@@ -351,7 +351,10 @@ export class WorkflowBridge {
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         throw new BridgeError(`field "url" must be a valid http(s) URL`);
       }
-      // 回填链接常带分享参数，查询串里的 token 入库前打码
+      // 回填链接常带分享参数，查询串里的 token 入库前打码；
+      // userinfo（user:pass@host）redactString 抓不到，整段剥掉再入库
+      parsed.username = "";
+      parsed.password = "";
       safeUrl = redactString(parsed.toString());
     }
     post.status = "posted";
