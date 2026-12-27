@@ -121,6 +121,20 @@ test("redactString masks credential shapes in free text, keeps normal text", asy
   assert.equal(task.title, "用 Bearer [redacted] 调接口");
 });
 
+test("redactString masks _id-suffixed credential assignments, keeps token_type", async () => {
+  const { redactString } = await import("../src/redact.ts");
+  // aws_access_key_id 是规范 AWS 凭证名；夹在自由文本里时旧版词干后
+  // 紧跟 _id= 对不上 =，整串原样落盘/进日志。
+  assert.equal(
+    redactString("note aws_access_key_id=abc123value end"),
+    "note aws_access_key_id=[redacted] end",
+  );
+  assert.equal(redactString("api_key_id=abc123value"), "api_key_id=[redacted]");
+  assert.equal(redactString("accessKeyId=abc123value"), "accessKeyId=[redacted]");
+  assert.equal(redactString("token_type=bearer"), "token_type=bearer");
+  assert.equal(redactString("author_id=ann monkey_id=see"), "author_id=ann monkey_id=see");
+});
+
 test("pruneExpired removes old terminal data, keeps active work", () => {
   const bridge = new WorkflowBridge(null);
   const done = bridge.enqueueTask({ kind: "demo", title: "done" });

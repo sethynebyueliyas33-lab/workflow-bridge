@@ -80,9 +80,12 @@ const STRING_PATTERNS: [RegExp, string][] = [
   // 分隔符后紧跟词干、多段凭证名整串漏过）；裸 code 不进前缀分支，
   // status_code=200 这类无害字段不误伤；分隔符可为百分号编码形态
   // （%3F/%26/%3B/%3D/%3A，双重编码嵌套 URL 里 token%3D... 原样漏过）；值不吃 [redacted]
-  // 也不吃 Bearer/Basic 方案词，免得把已打码的 Authorization 头再啃一口）
+  // 也不吃 Bearer/Basic 方案词，免得把已打码的 Authorization 头再啃一口；
+  // 词干后可带 _id/Id 后缀（aws_access_key_id / api_key_id / accessKeyId
+  // 是规范凭证名，旧版词干后紧跟 _id= 对不上 = 整串漏过；token_type 不带
+  // id 后缀、无害值保留）
   [
-    /((?:^|[\s?&#;,{("'=:/]|%3[fd]|%26|%3b)(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|passwd|pass(?:[_-]?(?:word|code|phrase))?|pwd|pin|(?:seed|recovery)[_-]?phrase|mnemonic|auth|oauth|authorization|bearer|jwt|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscri(?:ption|be)|key)|code)["']?\s*(?:[:=]|%3[da])\s*["']?(?!Bearer\s|Basic\s))[^\s"',};&<>\[\]]+/gi,
+    /((?:^|[\s?&#;,{("'=:/]|%3[fd]|%26|%3b)(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|passwd|pass(?:[_-]?(?:word|code|phrase))?|pwd|pin|(?:seed|recovery)[_-]?phrase|mnemonic|auth|oauth|authorization|bearer|jwt|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscri(?:ption|be)|key)(?:[_-]?id)?|code)["']?\s*(?:[:=]|%3[da])\s*["']?(?!Bearer\s|Basic\s))[^\s"',};&<>\[\]]+/gi,
     "$1[redacted]",
   ],
 ];
