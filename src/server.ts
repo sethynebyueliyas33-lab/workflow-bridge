@@ -193,21 +193,24 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
         } // e.g. ["api","tasks",":id","result"]
         if (seg[0] !== "api") return send(res, 404, { error: `not found: ${path}` });
         const [, resource, id, action] = seg;
+        // 路由必须整段匹配：多余路径段以前会被忽略，
+        // /api/stats/extra 照样返回统计、/api/tasks/:id/result/extra
+        // 照样回填结果——拼错的 URL 静默命中真操作。
         const body = method === "POST" ? await readJson(req) : {};
 
-        if (resource === "stats" && method === "GET") return send(res, 200, bridge.stats());
-        if (resource === "capabilities" && method === "GET") return send(res, 200, CAPABILITIES);
-        if (resource === "examples" && method === "GET") return send(res, 200, EXAMPLES);
-        if (resource === "faq" && method === "GET") return send(res, 200, FAQ);
-        if (resource === "onboarding" && method === "GET") return send(res, 200, ONBOARDING);
-        if (resource === "repairs" && method === "GET") return send(res, 200, bridge.listGuardEvents({}).filter((e) => e.ackedAt !== null).slice(-20).reverse());
-        if (resource === "maintenance" && id === "prune" && method === "POST") {
+        if (resource === "stats" && seg.length === 2 && method === "GET") return send(res, 200, bridge.stats());
+        if (resource === "capabilities" && seg.length === 2 && method === "GET") return send(res, 200, CAPABILITIES);
+        if (resource === "examples" && seg.length === 2 && method === "GET") return send(res, 200, EXAMPLES);
+        if (resource === "faq" && seg.length === 2 && method === "GET") return send(res, 200, FAQ);
+        if (resource === "onboarding" && seg.length === 2 && method === "GET") return send(res, 200, ONBOARDING);
+        if (resource === "repairs" && seg.length === 2 && method === "GET") return send(res, 200, bridge.listGuardEvents({}).filter((e) => e.ackedAt !== null).slice(-20).reverse());
+        if (resource === "maintenance" && seg.length === 3 && id === "prune" && method === "POST") {
           return send(res, 200, bridge.pruneExpired({
             retentionMs: body["retentionMs"] as number | undefined,
           }));
         }
 
-        if (resource === "wechat" && id === "incoming" && method === "POST") {
+        if (resource === "wechat" && seg.length === 3 && id === "incoming" && method === "POST") {
           const msgId = String(body["msgId"] ?? body["id"] ?? "");
           if (!dedupe.check(msgId)) return send(res, 200, { ok: true, deduped: true });
           const from = String(body["from"] ?? "");
@@ -223,62 +226,62 @@ export function createBridgeServer(bridge: WorkflowBridge, options: ServerOption
           }
         }
         if (resource === "tasks") {
-          if (method === "POST" && !id) {
+          if (method === "POST" && seg.length === 2) {
             return send(res, 201, bridge.enqueueTask(body as never));
           }
-          if (method === "GET" && !id) {
+          if (method === "GET" && seg.length === 2) {
             return send(res, 200, bridge.listTasks({
               status: (url.searchParams.get("status") ?? undefined) as TaskStatus | undefined,
               kind: url.searchParams.get("kind") ?? undefined,
             }));
           }
-          if (method === "POST" && id === "reclaim-stale") {
+          if (method === "POST" && seg.length === 3 && id === "reclaim-stale") {
             const reclaimed = bridge.reclaimStaleRunning(Number(body["maxAgeMs"]));
             return send(res, 200, { reclaimed });
           }
-          if (method === "POST" && id === "claim-next") {
+          if (method === "POST" && seg.length === 3 && id === "claim-next") {
             const task = bridge.claimNext(String(body["worker"] ?? ""), body["kind"] as string | undefined);
             return task ? send(res, 200, task) : send(res, 204, null);
           }
-          if (method === "GET" && id) return send(res, 200, bridge.getTask(id));
-          if (method === "POST" && id && action === "claim") {
+          if (method === "GET" && seg.length === 3 && id) return send(res, 200, bridge.getTask(id));
+          if (method === "POST" && seg.length === 4 && id && action === "claim") {
             return send(res, 200, bridge.claimTask(id, String(body["worker"] ?? "")));
           }
-          if (method === "POST" && id && action === "result") {
+          if (method === "POST" && seg.length === 4 && id && action === "result") {
             return send(res, 200, bridge.reportResult(id, body as never));
           }
-          if (method === "POST" && id && action === "cancel") {
+          if (method === "POST" && seg.length === 4 && id && action === "cancel") {
             return send(res, 200, bridge.cancelTask(id));
           }
         }
 
         if (resource === "guard" && id === "events") {
           // seg: ["api","guard","events"] | ["api","guard","events",":id","ack"]
-          if (method === "POST" && !action) return send(res, 201, bridge.emitGuardEvent(body as never));
-          if (method === "GET" && !action) {
+          if (method === "POST" && seg.length === 3) return send(res, 201, bridge.emitGuardEvent(body as never));
+          if (method === "GET" && seg.length === 3) {
             return send(res, 200, bridge.listGuardEvents({
               unackedOnly: url.searchParams.get("unacked") === "1",
               name: url.searchParams.get("name") ?? undefined,
             }));
           }
-          if (method === "POST" && action && seg[4] === "ack") {
+          if (method === "POST" && seg.length === 5 && action && seg[4] === "ack") {
             return send(res, 200, bridge.ackGuardEvent(action));
           }
         }
 
         if (resource === "posts") {
-          if (method === "POST" && !id) return send(res, 201, bridge.schedulePost(body as never));
-          if (method === "GET" && id === "due") return send(res, 200, bridge.duePosts());
-          if (method === "GET" && !id) {
+          if (method === "POST" && seg.length === 2) return send(res, 201, bridge.schedulePost(body as never));
+          if (method === "GET" && seg.length === 3 && id === "due") return send(res, 200, bridge.duePosts());
+          if (method === "GET" && seg.length === 2) {
             return send(res, 200, bridge.listPosts({
               status: (url.searchParams.get("status") ?? undefined) as PostStatus | undefined,
               platform: url.searchParams.get("platform") ?? undefined,
             }));
           }
-          if (method === "POST" && id && action === "posted") {
+          if (method === "POST" && seg.length === 4 && id && action === "posted") {
             return send(res, 200, bridge.markPosted(id, body["url"] as string | undefined));
           }
-          if (method === "POST" && id && action === "cancel") {
+          if (method === "POST" && seg.length === 4 && id && action === "cancel") {
             return send(res, 200, bridge.cancelPost(id));
           }
         }

@@ -256,3 +256,24 @@ test("parseEnvInteger: blank means fallback, hex/exponent rejected", () => {
   assert.throws(() => parseEnvInteger("BRIDGE_PORT", "8.787e3", 8787), /invalid BRIDGE_PORT/);
   assert.throws(() => parseEnvInteger("BRIDGE_PORT", "-1", 8787), /invalid BRIDGE_PORT/);
 });
+
+test("REST: extra path segments do not silently match a route", async () => {
+  await withServer(undefined, async (base) => {
+    assert.equal((await fetch(`${base}/api/stats/extra`)).status, 404);
+    assert.equal((await fetch(`${base}/api/posts/due/extra`)).status, 404);
+    const created = await fetch(`${base}/api/tasks`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "demo", title: "严格路由" }),
+    });
+    const task = (await created.json()) as { id: string };
+    const bad = await fetch(`${base}/api/tasks/${task.id}/result/extra`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ok: true, summary: "不该落" }),
+    });
+    assert.equal(bad.status, 404);
+    const after = (await (await fetch(`${base}/api/tasks/${task.id}`)).json()) as { status: string };
+    assert.equal(after.status, "queued");
+  });
+});
