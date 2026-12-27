@@ -215,6 +215,23 @@ test("redactString masks multi-segment prefixed credential assignments", async (
   );
 });
 
+test("redactString masks embedded bearer/jwt/subscribe and URL userinfo passwords", async () => {
+  const { redactString } = await import("../src/redact.ts");
+  // 字段级判定认 bearer/jwt/subscribe，自由文本赋值形态此前漏这三个词干
+  assert.equal(redactString("note bearer=abc123value"), "note bearer=[redacted]");
+  assert.equal(redactString("note jwt=abc123value"), "note jwt=[redacted]");
+  assert.equal(redactString("x subscribe=abc123value"), "x subscribe=[redacted]");
+  // DSN/嵌套链接的 userinfo 密码：只打码密码，host:port 无 @ 不误伤
+  assert.equal(
+    redactString("dsn postgres://svc:s3cretpw@db.example.com:5432/app"),
+    "dsn postgres://svc:[redacted]@db.example.com:5432/app",
+  );
+  assert.equal(
+    redactString("see https://example.com:8443/path@home"),
+    "see https://example.com:8443/path@home",
+  );
+});
+
 test("redact catches db_pass / seed_phrase / mnemonic, keeps random_seed and passengers", async () => {
   const { redact, redactString } = await import("../src/redact.ts");
   assert.deepEqual(

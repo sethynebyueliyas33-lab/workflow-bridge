@@ -45,6 +45,14 @@ function isSensitiveKey(key: string): boolean {
 }
 
 const STRING_PATTERNS: [RegExp, string][] = [
+  // URL userinfo 密码（scheme://user:pass@host，DSN/嵌套链接夹在自由文本里）：
+  // 只打码密码、保留 scheme+user 便于排查；密码可含 @（以 host 前最后一个
+  // @ 为界，贪婪匹配），密码字符集排除 /?# 免得吞掉路径里的 @。
+  // scheme://host:port/path 无 @ 不受影响。
+  [
+    /(\b[a-z][a-z0-9+.-]*:\/\/[^\s\/@:]+):[^\s\/?#"'<>]+@(?=[^\s\/?#@]+(?:[\/?#\s"'<>]|$))/gi,
+    "$1:[redacted]@",
+  ],
   // Authorization 头形态（Bearer / Basic，Basic 只认带数字或 +/= 的 base64，
   // 免得误伤 "Basic understanding" 这类普通文本）
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g, "Bearer [redacted]"],
@@ -74,7 +82,7 @@ const STRING_PATTERNS: [RegExp, string][] = [
   // （%3F/%26/%3B/%3D/%3A，双重编码嵌套 URL 里 token%3D... 原样漏过）；值不吃 [redacted]
   // 也不吃 Bearer/Basic 方案词，免得把已打码的 Authorization 头再啃一口）
   [
-    /((?:^|[\s?&#;,{("'=:/]|%3[fd]|%26|%3b)(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|passwd|pass(?:[_-]?(?:word|code|phrase))?|pwd|pin|(?:seed|recovery)[_-]?phrase|mnemonic|auth|oauth|authorization|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscription|key)|code)["']?\s*(?:[:=]|%3[da])\s*["']?(?!Bearer\s|Basic\s))[^\s"',};&<>\[\]]+/gi,
+    /((?:^|[\s?&#;,{("'=:/]|%3[fd]|%26|%3b)(?:(?:[A-Za-z0-9]+[_-]){0,3}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|(?:private|signing|access|encryption|master|secret)[_-]?key|token|secret|passwd|pass(?:[_-]?(?:word|code|phrase))?|pwd|pin|(?:seed|recovery)[_-]?phrase|mnemonic|auth|oauth|authorization|bearer|jwt|cookie|session(?:[_-]?id)?|credential|signature|csrf(?:[_-]?token)?|xsrf(?:[_-]?token)?|otp(?:[_-]?code)?|totp(?:[_-]?code)?|(?:verification|mfa|reset|login|confirm|auth)[_-]?code|subscri(?:ption|be)|key)|code)["']?\s*(?:[:=]|%3[da])\s*["']?(?!Bearer\s|Basic\s))[^\s"',};&<>\[\]]+/gi,
     "$1[redacted]",
   ],
 ];
