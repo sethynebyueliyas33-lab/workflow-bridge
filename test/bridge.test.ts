@@ -135,6 +135,19 @@ test("redactString masks _id-suffixed credential assignments, keeps token_type",
   assert.equal(redactString("author_id=ann monkey_id=see"), "author_id=ann monkey_id=see");
 });
 
+test("redactString masks camelCase compound and hash/value credential assignments", async () => {
+  const { redactString } = await import("../src/redact.ts");
+  // 结构化字段判定认驼峰（authToken/apiSecret 命中），自由文本旧版词干后
+  // 紧跟 Token/Secret/Hash/Value 对不上 =，整串原样落盘/进日志。
+  for (const key of ["authToken", "idToken", "bearerToken", "sessionToken", "apiSecret", "appSecret", "passwordHash", "tokenValue", "secret_value"]) {
+    assert.equal(redactString(`${key}=abc123value`), `${key}=[redacted]`, key);
+  }
+  assert.equal(
+    redactString("token_count=5 status_code=200 author=ann monkey=see"),
+    "token_count=5 status_code=200 author=ann monkey=see",
+  );
+});
+
 test("pruneExpired removes old terminal data, keeps active work", () => {
   const bridge = new WorkflowBridge(null);
   const done = bridge.enqueueTask({ kind: "demo", title: "done" });
